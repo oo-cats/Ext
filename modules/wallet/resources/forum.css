@@ -1,0 +1,127 @@
+.ExtWallet-title {
+  font-size: 28px;
+  margin: 0 0 24px;
+}
+
+.ExtWallet-section {
+  margin: 0 0 24px;
+}
+
+.ExtWallet-section h3 {
+  font-size: 18px;
+  margin: 0 0 12px;
+}
+
+.ExtWallet-balances, .ExtWallet-entries, .ExtWallet-amounts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ExtWallet-balances {
+  display: grid;
+  grid-template-columns: ~"repeat(auto-fit, minmax(min(100%, 11rem), 1fr))";
+  gap: 8px;
+}
+
+.ExtWallet-balance {
+  background: var(--control-bg);
+  border-radius: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 12px 16px;
+}
+
+.ExtWallet-balanceLabel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.ExtWallet-balanceAmount {
+  display: block;
+  margin-top: 4px;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ExtWallet-sectionHead, .ExtWallet-filter, .ExtWallet-message {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ExtWallet-sectionHead {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.ExtWallet-sectionHead h3 {
+  margin-bottom: 0;
+}
+
+.ExtWallet-filter .FormControl {
+  width: auto;
+  max-width: ~"min(100%, 15rem)";
+  min-height: 44px;
+}
+
+.ExtWallet-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--control-bg);
+  overflow-wrap: anywhere;
+}
+
+.ExtWallet-entryInfo, .ExtWallet-amounts {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ExtWallet-amounts {
+  justify-items: end;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.ExtWallet-entry time, .ExtWallet small, .ExtWallet-message {
+  color: var(--muted-color);
+}
+
+.ExtWallet-message {
+  background: var(--control-bg);
+  border-radius: 8px;
+  padding: 8px 12px;
+  min-height: 44px;
+}
+
+.ExtWallet .Button {
+  min-height: 44px;
+}
+
+.ExtWallet :is(a, button, select):focus-visible {
+  outline: 2px solid var(--link-color);
+  outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+  .ExtWallet-title {
+    font-size: 24px;
+  }
+
+  .ExtWallet-entry {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ExtWallet-amounts {
+    justify-items: start;
+    text-align: start;
+  }
+}

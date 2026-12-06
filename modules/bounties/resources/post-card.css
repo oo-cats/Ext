@@ -1,0 +1,82 @@
+.ExtBounty-card {
+  --bounty-accent: var(--primary-color);
+  --bounty-wash: color-mix(in srgb, var(--bounty-accent) 4%, var(--body-bg));
+  background: var(--bounty-wash);
+  border: 1px solid var(--control-bg);
+  border-radius: var(--border-radius, 6px);
+  color: var(--text-color);
+  margin-block: 4px 16px;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+
+.ExtBounty-cardTop {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+}
+
+.ExtBounty-cardAmount {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  gap: 4px 8px;
+}
+
+.ExtBounty-cardAmount > .fas {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 2.15em;
+  block-size: 2.15em;
+  border-radius: var(--border-radius, 6px);
+  background: color-mix(in srgb, var(--bounty-accent) 12%, var(--body-bg));
+  color: var(--bounty-accent);
+  font-size: .9em;
+}
+
+.ExtBounty-cardAmount > strong { font-size: 1.2em; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.ExtBounty-cardAmount > span,
+.ExtBounty-card .ExtBounty-note,
+.ExtBounty-dates { color: var(--muted-color); font-size: .9em; }
+
+.ExtBounty-card[data-phase=refunded],
+.ExtBounty-card[data-phase=refundPending],
+.ExtBounty-card[data-phase=awarded] { --bounty-accent: var(--muted-color); }
+
+.ExtBounty-status {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bounty-accent) 10%, var(--body-bg));
+  color: var(--text-color);
+  font-size: .84em;
+  font-weight: 600;
+}
+
+.ExtBounty-card .ExtBounty-cardCriteria,
+.ExtBounty-card .ExtBounty-note { margin: 8px 0 0; }
+.ExtBounty-cardCriteria { white-space: pre-wrap; }
+.ExtBounty-cardCriteria strong { margin-inline-end: 8px; }
+.ExtBounty-dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 14px;
+  margin-block-start: 7px;
+}
+
+.ExtBounty-card .ExtBounty-winnerLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: 2px;
+  padding-inline: 0;
+}
+
+.ExtBounty-winnerLink .fas { font-size: .85em; }
+
+@media (max-width: 680px) {
+  .ExtBounty-card { padding: 10px 12px; }
+  .ExtBounty-card .ExtBounty-winnerLink { min-block-size: 44px; }
+}

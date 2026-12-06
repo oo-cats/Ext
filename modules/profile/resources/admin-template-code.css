@@ -1,0 +1,31 @@
+.ExtTemplateCode { min-width: 0; }
+.ExtShowcaseStudio-code {
+  width: 100%;
+  font: .92em/1.5 ui-monospace, monospace;
+  resize: vertical;
+}
+.ExtTemplateCode .CodeMirror {
+  height: var(--ext-template-code-height);
+  max-height: 67vh;
+  min-height: 8em;
+  border: 1px solid var(--control-bg);
+  border-radius: var(--border-radius);
+  background: var(--body-bg);
+  color: var(--text-color);
+  font: .92em/1.5 ui-monospace, monospace;
+}
+.ExtTemplateCode .CodeMirror-focused { border-color: var(--primary-color); }
+.ExtTemplateCode .CodeMirror-gutters { background: var(--control-bg); border-color: var(--control-bg); }
+.ExtTemplateCode .CodeMirror-linenumber { color: var(--muted-color); }
+.ExtTemplateCode .CodeMirror-cursor { border-color: var(--text-color); }
+.ExtTemplateCode :is(.CodeMirror-selected, .CodeMirror-focused .CodeMirror-selected) { background: var(--control-bg); }
+.ExtTemplateCode .cm-s-default .cm-keyword { color: light-dark(#782894, #df9af3); }
+.ExtTemplateCode .cm-s-default :is(.cm-atom, .cm-number) { color: light-dark(#204b9e, #a9bdfa); }
+.ExtTemplateCode .cm-s-default :is(.cm-string, .cm-string-2) { color: light-dark(#8f301c, #f5ab98); }
+.ExtTemplateCode .cm-s-default .cm-def { color: light-dark(#175681, #a2cbf1); }
+.ExtTemplateCode .cm-s-default :is(.cm-variable-2, .cm-variable-3, .cm-type) { color: light-dark(#115d4e, #97dbc9); }
+.ExtTemplateCode .cm-s-default :is(.cm-comment, .cm-meta) { color: var(--muted-color); }
+.ExtTemplateCode .cm-s-default .cm-error { color: var(--error-color); }
+@media (max-width: 760px) {
+  .ExtTemplateCode .CodeMirror, .ExtShowcaseStudio-code { font-size: 16px; }
+}

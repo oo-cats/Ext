@@ -1,0 +1,37 @@
+<?php
+
+declare(strict_types=1);
+
+use Flarum\Extend;
+use Illuminate\Contracts\Container\Container;
+use Local\Ext\Lua\Extend\Scripting;
+use Local\Ext\Shop\BundleProduct;
+use Local\Ext\Shop\Entitlements;
+use Local\Ext\Shop\Extend\Shop;
+use Local\Ext\Shop\LuaEvents;
+use Local\Ext\Shop\Registry;
+use Local\Ext\Shop\ShopApi;
+
+return [
+    (new Shop())->productType(Entitlements::class)
+        ->productType(static fn (Registry $registry, Container $container) => $container->make(BundleProduct::class, ['registry' => $registry])),
+    (new Scripting())->provider(LuaEvents::class),
+    (new Extend\Frontend('forum'))
+        ->js(__DIR__.'/js/forum.js')->css(__DIR__.'/resources/forum.css')
+        ->route('/shop', 'ext.shop')
+        ->route('/shop/products/{id:[0-9]+}', 'ext.shop.product')
+        ->route('/shop/orders', 'ext.shop.orders')
+        ->route('/shop/orders/{id:[0-9]+}', 'ext.shop.order')
+        ->route('/u/{username}/backpack', 'ext.shop.backpack'),
+    (new Extend\Frontend('admin'))->js(__DIR__.'/js/admin.js')->css(__DIR__.'/resources/admin.css'),
+    (new Extend\Routes('api'))
+        ->get('/ext/shop/{resource:products|orders|backpack}', 'ext.shop.index', ShopApi::class)
+        ->get('/ext/shop/{resource:products|orders|backpack}/{id:[0-9]+}', 'ext.shop.show', ShopApi::class)
+        ->get('/ext/shop/{resource:products}/{id:[0-9]+}/{action:preview}', 'ext.shop.preview', ShopApi::class)
+        ->post('/ext/shop/{resource:quotes|orders}', 'ext.shop.create', ShopApi::class)
+        ->get('/ext/{admin:admin}/shop/{resource:products|product-types}', 'ext.shop.admin.index', ShopApi::class)
+        ->get('/ext/{admin:admin}/shop/{resource:products}/{id:[0-9]+}', 'ext.shop.admin.show', ShopApi::class)
+        ->post('/ext/{admin:admin}/shop/{resource:products}', 'ext.shop.admin.create', ShopApi::class)
+        ->patch('/ext/{admin:admin}/shop/{resource:products}/{id:[0-9]+}', 'ext.shop.admin.edit', ShopApi::class)
+        ->post('/ext/{admin:admin}/shop/{resource:orders}/{id:[0-9]+}/refunds', 'ext.shop.admin.refund', ShopApi::class),
+];

@@ -1,0 +1,140 @@
+.ExtMusic-ref {
+    display: inline-flex;
+    max-width: 100%;
+    margin-block: 2px;
+    padding: 4px 6px 4px 9px;
+    border-radius: 10px;
+    background: var(--control-bg, #eef2f5);
+    vertical-align: middle;
+}
+
+.ExtMusic-ref-ui {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 8px;
+}
+.ExtMusic-ref-title {
+    display: inline-flex;
+    min-width: 0;
+    align-items: baseline;
+    gap: 6px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+.ExtMusic-ref-title i { flex: none; color: var(--primary-color, #345b81); }
+.ExtMusic-ref-now {
+    color: var(--link-color, #345b81);
+    font-size: 12px;
+}
+
+.ExtMusic-ref-controls {
+    display: inline-flex;
+    position: relative;
+    align-items: stretch;
+    max-width: 100%;
+}
+.ExtMusic-ref-control {
+    min-height: 30px;
+    padding: 3px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--body-bg, #fff);
+    color: var(--link-color, #345b81);
+    line-height: 1.25;
+    white-space: normal;
+}
+.ExtMusic-ref-control:hover, .ExtMusic-ref-menuToggle[aria-expanded=true], .ExtMusic-ref-menuItem:hover {
+    background: var(--control-bg, #eef2f5);
+    color: var(--link-color, #345b81);
+}
+.ExtMusic-ref-control:disabled, .ExtMusic-ref-control[aria-disabled=true] {
+    opacity: .65;
+    cursor: default;
+}
+.ExtMusic-ref-controls .ExtMusic-ref-add { border-start-end-radius: 0; border-end-end-radius: 0; }
+.ExtMusic-ref-menuToggle {
+    min-width: 32px;
+    border-inline-start: 1px solid var(--control-bg, #eef2f5);
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+}
+.ExtMusic-ref-listToggle i { margin-inline-start: 4px; }
+
+.ExtMusic-ref-menu {
+    position: absolute;
+    z-index: 5;
+    inset-block-start: calc(100% + 3px);
+    inset-inline-end: 0;
+    display: grid;
+    width: 156px;
+    max-width: calc(100vw - 16px);
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--body-bg, #fff);
+    box-shadow: 0 4px 20px rgba(8, 21, 30, .16);
+}
+.ExtMusic-ref-menuItem {
+    min-height: 32px;
+    padding: 4px 7px;
+    border: 0;
+    background: transparent;
+    color: var(--text-color, #222);
+    text-align: start;
+    white-space: normal;
+}
+.ExtMusic-ref-feedback {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+}
+.ExtMusic-ref-feedback.is-empty {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+.ExtMusic-ref-status { font-size: 12px; color: var(--muted-color); }
+
+.ExtMusic-tracklist:has(.ExtMusic-tracklist-actions) {
+    border: 1px solid var(--control-bg);
+    border-radius: 12px;
+    margin-block: .75em;
+    padding: .65em .85em;
+}
+.ExtMusic-tracklist-actions { display: flex; flex: 1 0 100%; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ExtMusic-tracklist-heading { display: flex; align-items: center; gap: 7px; margin-inline-end: auto; min-height: 32px; }
+.ExtMusic-tracklist-heading .fas { color: var(--primary-color); font-size: .85em; }
+.ExtMusic-tracklist-heading small { color: var(--muted-color); white-space: nowrap; }
+.ExtMusic-tracklist .ExtMusic-card-list { margin-block-start: 4px; }
+.ExtMusic-tracklist .ExtMusic-card-track { border-block-start: 1px solid var(--control-bg); }
+.ExtMusic-card-list { display: block; flex: 1 0 100%; min-width: 0; }
+.ExtMusic-card-tracks {
+    display: grid;
+    gap: 2px;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+}
+.ExtMusic-card-track {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 2px 0;
+}
+.ExtMusic-card-number { flex: 0 0 20px; color: var(--muted-color); text-align: center; font-variant-numeric: tabular-nums; }
+.ExtMusic-card-meta { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; min-width: 0; gap: 0 6px; overflow-wrap: anywhere; }
+.ExtMusic-card-meta small:not(.ExtMusic-ref-now) { color: var(--muted-color); }
+.ExtMusic-card-play { flex: none; min-width: 32px; }
+.ExtMusic-card-more { margin-block-start: 4px; }
+.ExtMusic-tracklist-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-block: 2px; color: var(--muted-color); }
+
+@media (max-width: 600px) {
+    .ExtMusic-ref-control, .ExtMusic-ref-menuItem { min-height: 40px; }
+    .ExtMusic-ref-menuToggle, .ExtMusic-card-play { min-width: 40px; }
+}

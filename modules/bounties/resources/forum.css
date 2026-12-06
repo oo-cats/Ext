@@ -1,0 +1,165 @@
+.ExtBounty-composer {
+  --bounty-accent: var(--primary-color);
+  --bounty-wash: color-mix(in srgb, var(--bounty-accent) 4%, var(--body-bg));
+  background: var(--bounty-wash);
+  border: 1px solid var(--control-bg);
+  border-radius: var(--border-radius, 6px);
+  color: var(--text-color);
+}
+
+.ComposerBody-header .item-ext-bounty-fields {
+  display: block;
+  margin: 8px 0 10px;
+  max-inline-size: 100%;
+}
+
+.ExtBounty-composer {
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: normal;
+  line-height: 1.45;
+}
+
+.ExtBounty-composer p,
+.ExtBounty-awardBody p { margin: 6px 0 0; }
+.ExtBounty-composer > p:first-child { margin-block-start: 0; }
+
+.ExtBounty-amountRow,
+.ExtBounty-amountLabel,
+.ExtBounty-amountControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.ExtBounty-amountRow { gap: 12px; }
+.ExtBounty-amountLabel { flex: none; font-weight: 600; }
+.ExtBounty-amountLabel .fas,
+.ExtBounty-awardAmount .fas { color: var(--bounty-accent, var(--primary-color)); }
+.ExtBounty-amountControls { flex: 1; max-inline-size: 24rem; }
+.ExtBounty-amountControls input { flex: 3 1 0; }
+.ExtBounty-amountControls select { flex: 2 1 0; }
+.ExtBounty-amountUnit { max-inline-size: 50%; overflow-wrap: anywhere; }
+
+.ExtBounty-field {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.ExtBounty-composer .FormControl {
+  inline-size: 100%;
+  min-inline-size: 0;
+  border-color: var(--control-bg);
+  background: var(--body-bg);
+}
+
+.ExtBounty-composer .FormControl:focus { border-color: var(--bounty-accent); }
+.ExtBounty-composer .FormControl[aria-invalid=true] { border-color: var(--error-color, #bd2828); }
+
+.ExtBounty-balances {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 16px;
+  margin: 7px 0 0;
+  color: var(--muted-color);
+}
+
+.ExtBounty-balances > div { display: flex; gap: 5px; min-inline-size: 0; }
+.ExtBounty-balances dt { flex: none; font-weight: normal; }
+.ExtBounty-balances dd {
+  margin: 0;
+  color: var(--text-color);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.ExtBounty-details {
+  margin-block-start: 8px;
+  border-block-start: 1px solid var(--control-bg);
+}
+
+.ExtBounty-details summary {
+  inline-size: fit-content;
+  padding-block: 8px 1px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ExtBounty-detailSummary { color: var(--muted-color); font-weight: normal; }
+.ExtBounty-detailFields {
+  display: grid;
+  grid-template-columns: minmax(0, 6rem) minmax(0, 1fr);
+  gap: 10px;
+  margin-block-start: 8px;
+}
+
+.ExtBounty-detailFields textarea { resize: vertical; }
+.ExtBounty-note { color: var(--muted-color); }
+.ExtBounty-feedback { color: var(--error-color, #bd2828); overflow-wrap: anywhere; }
+.ExtBounty-retry,
+.ExtBounty-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ExtBounty-recovery { margin-block-start: 7px; }
+
+.ExtBounty-listLabel,
+.ExtBounty-winner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-color);
+  font-weight: 600;
+}
+.ExtBounty-listLabel { font-size: .9em; overflow-wrap: anywhere; }
+.ExtBounty-listLabel[data-phase=collecting],
+.ExtBounty-listLabel[data-phase=review] { color: var(--primary-color); }
+.ExtBounty-awardButton .fas { margin-inline-end: 5px; }
+.ExtBounty-winner { padding: 6px 8px; }
+.ExtBounty-winner:focus { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+
+.ExtBounty-awardSummary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 14px;
+  color: var(--text-color);
+  overflow-wrap: anywhere;
+}
+
+.ExtBounty-awardAmount { font-size: 1.4em; line-height: 1.25; }
+.ExtBounty-awardAmount .fas { margin-inline-end: 7px; }
+.ExtBounty-awardRecipient { color: var(--muted-color); }
+.ExtBounty-awardRecipient strong { color: var(--text-color); }
+.ExtBounty-excerpt {
+  max-block-size: 8em;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-inline-start: 2px solid var(--control-bg);
+  background: var(--body-bg);
+  color: var(--text-color);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.ExtBounty-awardActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-block-start: 14px;
+}
+
+.ExtBounty-submitLabel { white-space: nowrap; }
+
+@media (max-width: 680px) {
+  .ExtBounty-composer { padding: 8px 10px; }
+  .ExtBounty-amountRow { gap: 8px; }
+  .ExtBounty-amountControls { gap: 6px; }
+  .ExtBounty-detailFields { grid-template-columns: minmax(0, 5rem) minmax(0, 1fr); }
+  .ExtBounty-composer .FormControl { min-block-size: 40px; }
+  .ExtBounty-awardActions .Button,
+  .ExtBounty-recovery .Button { min-block-size: 44px; }
+}

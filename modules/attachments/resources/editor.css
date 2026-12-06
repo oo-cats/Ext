@@ -1,0 +1,33 @@
+.ExtAttachmentPicker-tools, .ExtAttachmentPicker-search {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.ExtAttachmentPicker-tools .ExtCommunity-field { margin: 0; }
+.ExtAttachmentPicker-search { flex: 1 1 13rem; min-width: 0; }
+.ExtAttachmentPicker-search .FormControl { flex: 1; min-width: 0; }
+.ExtAttachmentPicker-note { color: var(--muted-color); }
+.ExtAttachmentPicker-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: .5rem;
+  margin: .75rem 0;
+  padding: 0;
+  list-style: none;
+}
+.ExtAttachmentPicker-items .Button {
+  display: flex;
+  align-items: center;
+  text-align: start;
+  gap: .5rem;
+  width: 100%;
+  min-height: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ExtAttachmentPicker-items img { width: 36px; height: 36px; flex: none; border-radius: 4px; object-fit: cover; }
+
+@media (max-width: 767px) {
+  .ExtAttachmentPicker-items { grid-template-columns: minmax(0, 1fr); }
+}

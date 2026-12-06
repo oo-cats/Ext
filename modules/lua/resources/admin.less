@@ -1,0 +1,117 @@
+.ExtLua {
+  .ExtAdmin-subnav { margin: 0; }
+  .ExtAdmin-panel { min-inline-size: 0; }
+  .ExtLua-rowBody { min-inline-size: 0; }
+  .ExtLua-rowBody > .ExtAdmin-meta { margin-block-start: .25rem; }
+  .ExtLua-targets { max-inline-size: 32rem; }
+
+  .ExtLua-field {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+    margin: 0;
+
+    .FormControl { width: 100%; }
+  }
+
+  .ExtLua-label { font-weight: 600; }
+  .ExtLua-fieldGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(~"min(100%, 12rem)", 1fr));
+    gap: 10px 14px;
+    min-inline-size: 0;
+  }
+
+  .ExtLua-apiToolbar {
+    align-items: end;
+
+    .ExtLua-field { flex: 1 1 12rem; }
+  }
+
+  .ExtLua-workspace {
+    display: grid;
+    align-items: start;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .ExtLua-textarea {
+    width: 100%;
+    height: auto;
+    resize: vertical;
+  }
+
+  .ExtLua-textarea,
+  pre {
+    font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace;
+    line-height: 1.55;
+    tab-size: 2;
+  }
+
+  pre {
+    margin: 6px 0 0;
+    padding: 10px 12px;
+    max-height: 20em;
+    overflow: auto;
+    border-radius: var(--border-radius, 4px);
+    background: var(--control-bg);
+    color: var(--text-color);
+  }
+
+  .ExtLua-details {
+    min-inline-size: 0;
+
+    summary {
+      color: var(--heading-color, var(--text-color));
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    > :not(summary) { margin-block-start: 8px; }
+  }
+
+  .ExtLua-editor > .ExtLua-details {
+    padding-block-start: 10px;
+    border-block-start: 1px solid var(--control-bg);
+  }
+
+  .ExtLua-empty,
+  .ExtLua-status,
+  .ExtLua-error {
+    margin: 0;
+    padding: 8px 10px;
+    background: var(--control-bg);
+    border-radius: var(--border-radius, 4px);
+    overflow-wrap: anywhere;
+  }
+
+  .ExtLua-empty,
+  .ExtLua-status { color: var(--muted-color); }
+  .ExtLua-error { border-inline-start: 3px solid var(--validation-error-color, #b43f39); }
+  .ExtLua-rowBody .ExtLua-details { margin-block-start: .35rem; }
+  .ExtLua-rowBody p { margin: .35rem 0; }
+
+  .ExtLua-badge {
+    display: inline-block;
+    border-radius: var(--border-radius, 4px);
+    padding: .1em .45em;
+    background: var(--control-bg);
+    color: var(--text-color);
+    font-size: .85em;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .ExtLua-badge[data-state="awaiting_confirmation"] { color: var(--primary-color); }
+  .ExtLua-badge[data-state="failed"] { color: var(--validation-error-color, #b43f39); }
+}
+
+@media (min-width: 1100px) {
+  .ExtLua .ExtLua-workspace:has(> .ExtLua-preview) {
+    grid-template-columns: minmax(0, 1.55fr) minmax(16rem, 1fr);
+  }
+}
+
+@media (max-width: 600px), (pointer: coarse) {
+  .ExtLua :is(.ExtAdmin-subnav, .ExtAdmin-toolbar) > .Button { min-block-size: 44px; }
+}

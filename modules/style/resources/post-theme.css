@@ -1,0 +1,48 @@
+.ExtStyle-themeBoundary {
+  contain: paint;
+  overflow-clip-margin: 2px;
+}
+
+.ExtStyle-replyScope > .Button { display: inline-flex; align-items: center; gap: .4rem; min-block-size: 36px; }
+@media (max-width: 767px), (pointer: coarse) {
+  .ExtStyle-replyScope > .Button { min-block-size: 44px; }
+}
+
+:where(.ExtStyle-layerHost) {
+  position: relative;
+  isolation: isolate;
+}
+
+:where(a.ExtStyle-layerHost) {
+  display: inline-block;
+}
+
+.ExtStyle-themeLayers {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: clip;
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+:where(.ExtStyle-themeLayers > [data-style-layer]) {
+  display: block;
+  position: absolute;
+  inset: 0;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+}
+
+.ExtStyle-themeBoundary .ExtStyle-popover:popover-open {
+  position: fixed;
+  inset: auto;
+  top: var(--ext-popup-top);
+  left: var(--ext-popup-left);
+  margin: 0;
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+}

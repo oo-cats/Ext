@@ -1,0 +1,35 @@
+{
+    "name": "local/ext",
+    "description": "Ext content prototype for Flarum 2",
+    "type": "flarum-extension",
+    "license": "MIT",
+    "require": {
+        "php": "^8.5",
+        "flarum/core": "^2.0.2"
+    },
+    "autoload": {
+        "psr-4": {
+            "Local\\Ext\\Attachments\\": "modules/attachments/src/",
+            "Local\\Ext\\Bounties\\": "modules/bounties/src/",
+            "Local\\Ext\\Canvas\\": "modules/canvas/src/",
+            "Local\\Ext\\Common\\": "src/",
+            "Local\\Ext\\Invitations\\": "modules/invitations/src/",
+            "Local\\Ext\\Lua\\": "modules/lua/src/",
+            "Local\\Ext\\Music\\": "modules/music/src/",
+            "Local\\Ext\\Posts\\": "modules/posts/src/",
+            "Local\\Ext\\Profile\\": "modules/profile/src/",
+            "Local\\Ext\\Shop\\": "modules/shop/src/",
+            "Local\\Ext\\Style\\": "modules/style/src/",
+            "Local\\Ext\\Tasks\\": "modules/tasks/src/",
+            "Local\\Ext\\Wallet\\": "modules/wallet/src/",
+            "Local\\Ext\\Wiki\\": "modules/wiki/src/"
+        }
+    },
+    "extra": {
+        "flarum-extension": {
+            "title": "Ext",
+            "optional-dependencies": ["flarum/markdown", "flarum/bbcode", "flarum/tags"],
+            "icon": { "name": "fas fa-layer-group", "backgroundColor": "#24483d", "color": "#fff" }
+        }
+    }
+}

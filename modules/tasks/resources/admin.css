@@ -1,0 +1,234 @@
+.ExtTasksAdmin > .ExtAdmin-subnav {
+  margin-block-end: 0;
+}
+.ExtTasksAdmin :is(.ExtTasksAdmin-editor, .ExtTasksAdmin-name, .ExtTasksAdmin-filter .ExtCommunity-field) {
+  min-inline-size: 0;
+}
+.ExtTasksAdmin .ExtTasksAdmin-name {
+  overflow-wrap: anywhere;
+}
+.ExtTasksAdmin .ExtTasksAdmin-name small {
+  display: block;
+  margin-block-start: .15rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-rowActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: .5rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-filter .ExtCommunity-field {
+  flex: 0 1 10rem;
+  margin: 0;
+}
+.ExtTasksAdmin .ExtTasksAdmin-filter .ExtCommunity-field:first-child {
+  flex-basis: 20rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-status {
+  display: inline-block;
+  color: var(--muted-color);
+  white-space: nowrap;
+}
+.ExtTasksAdmin .ExtTasksAdmin-status[data-state="active"] {
+  color: var(--text-color);
+}
+.ExtTasksAdmin .ExtTasksAdmin-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 .75rem;
+  align-items: center;
+}
+.ExtTasksAdmin :is(.ExtTasksAdmin-discussionSearch, .ExtTasksAdmin-groupName) {
+  display: flex;
+  align-items: end;
+  gap: .5rem;
+  margin-block-end: .6rem;
+}
+.ExtTasksAdmin :is(.ExtTasksAdmin-discussionSearch, .ExtTasksAdmin-groupName) .ExtCommunity-field {
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+}
+.ExtTasksAdmin .ExtTasksAdmin-form {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.ExtTasksAdmin .ExtTasksAdmin-panel summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.ExtTasksAdmin .ExtTasksAdmin-panel details {
+  margin-block-start: .65rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-postRequirements .ExtTasksAdmin-fields {
+  margin-block-start: .65rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-lookup {
+  display: grid;
+  gap: .5rem;
+  min-inline-size: 0;
+  margin-block: .65rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-choiceList {
+  display: flex;
+  flex-wrap: wrap;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  gap: .4rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-choiceList li { min-inline-size: 0; max-inline-size: 100%; }
+.ExtTasksAdmin .ExtTasksAdmin-choiceList .Button { white-space: normal; overflow-wrap: anywhere; }
+.ExtTasksAdmin .ExtTasksAdmin-saveBar:not(:empty) {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  min-inline-size: 0;
+  padding-block: .65rem;
+  border-top: 1px solid var(--control-bg);
+  background: var(--body-bg);
+}
+.ExtTasksAdmin :is(.ExtTasksAdmin-binding, .ExtTasksAdmin-tool) {
+  min-inline-size: 0;
+  margin: .6rem 0;
+  border: 0;
+  border-inline-start: 2px solid var(--control-bg);
+  padding: .1rem 0 .25rem .65rem;
+}
+.ExtTasksAdmin textarea.FormControl {
+  resize: vertical;
+}
+@media (max-width: 600px) {
+  .ExtTasksAdmin .ExtTasksAdmin-filter .ExtCommunity-field {
+    flex: 1 1 8rem;
+  }
+  .ExtTasksAdmin .ExtTasksAdmin-filter .ExtCommunity-field:first-child {
+    flex-basis: 10rem;
+  }
+  .ExtTasksAdmin .ExtTasksAdmin-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ExtTasksAdmin .ExtTasksAdmin-rowActions {
+    justify-content: flex-start;
+  }
+}
+
+.ExtTasksAdmin .ExtTasksAdmin-conditionHeader {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: .4rem .75rem;
+  margin-block-end: .55rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionHeader > :is(h3, h4) {
+  margin: 0;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionHeader > .FormControl {
+  inline-size: auto;
+  max-inline-size: 100%;
+  appearance: auto;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ExtTasksAdmin .ExtTasksAdmin-condition {
+  min-inline-size: 0;
+  border-block-start: 1px solid var(--control-bg);
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .65rem;
+  min-block-size: 48px;
+  padding-block: .55rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionSummary {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionSummary p {
+  margin: 0;
+  line-height: 1.4;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionSummary small {
+  display: block;
+  margin-block-start: .15rem;
+  color: var(--muted-color);
+}
+.ExtTasksAdmin :is(.ExtTasksAdmin-conditionRow, .ExtTasksAdmin-conditionAdd) > .Button--link {
+  min-block-size: 36px;
+  padding-inline: .55rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionRow > .Button {
+  white-space: nowrap;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionFields {
+  min-inline-size: 0;
+  padding-block-end: .65rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-condition .ExtTasksAdmin-conditionGroup {
+  min-inline-size: 0;
+  margin-block-end: .65rem;
+  padding-inline-start: .6rem;
+  border-inline-start: 2px solid var(--control-bg);
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+  margin-block-start: .5rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionAdd {
+  min-inline-size: 0;
+  border-block-start: 1px solid var(--control-bg);
+  padding-block-start: .45rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionPicker {
+  inline-size: 100%;
+  max-inline-size: 32rem;
+  min-inline-size: 0;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionPicker .FormControl {
+  max-inline-size: 100%;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionSearch {
+  display: flex;
+  align-items: end;
+  gap: .5rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionSearch .ExtCommunity-field {
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionResults {
+  max-block-size: 46vh;
+  max-block-size: 46dvh;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionResults:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: -2px;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionNotice {
+  margin-block: .4rem;
+  overflow-wrap: anywhere;
+}
+
+.ExtTasksAdmin .ExtTasksAdmin-conditionChoices {
+  margin-block: .6rem;
+}
+.ExtTasksAdmin .ExtTasksAdmin-conditionChoices h4 {
+  margin: 0 0 .3rem;
+  font-size: .92em;
+  color: var(--muted-color);
+}

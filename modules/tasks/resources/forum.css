@@ -1,0 +1,249 @@
+.ExtActivity {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.ExtActivity :is(h1, h2, h3, p) { margin: 0; }
+.ExtActivity h2 { font-size: 1.125rem; }
+.ExtActivity :is(.ExtActivity-itemHeading, .ExtActivity-actions,
+  .ExtActivity-meta, .ExtActivity-periodPicker, .ExtActivity-form, .ExtActivity-feedback, .ExtActivity-filters),
+.ExtActivity-nav:not(.ExtPage-tabs) {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.ExtActivity-periodPicker, .ExtActivity-filters { justify-content: space-between; }
+.ExtActivity-itemHeading > h2 { flex: 1 1 8rem; min-width: 0; overflow-wrap: anywhere; }
+.ExtActivity-nav:not(.ExtPage-tabs) .Button {
+  --button-bg: transparent;
+  --button-bg-hover: var(--control-bg);
+}
+.ExtActivity-nav:not(.ExtPage-tabs) :is([aria-current=page], [aria-pressed=true]) {
+  background: var(--control-bg);
+  color: var(--text-color);
+  font-weight: 700;
+}
+.ExtActivity .Button {
+  display: inline-flex;
+  min-block-size: 44px;
+  align-items: center;
+  justify-content: center;
+}
+.ExtActivity :is(.Button, a, input, select):focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+.ExtActivity :is(.ExtActivity-body, .ExtActivity-section, .ExtActivity-detail, .ExtActivity-pending, .ExtActivity-summary, .ExtActivity-progress) {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.ExtActivity-body { gap: 16px; }
+.ExtActivity :is(.ExtActivity-pending, .ExtActivity-detail) {
+  padding: 16px;
+  border: 1px solid var(--control-bg);
+  border-radius: 10px;
+}
+.ExtActivity-detail > .Button { justify-self: start; }
+.ExtActivity-pending > .ExtActivity-itemHeading { justify-content: space-between; }
+.ExtActivity-pending { background: var(--control-bg); }
+.ExtActivity-pending .ExtActivity-row + .ExtActivity-row { border-color: var(--body-bg); }
+.ExtActivity-pending .ExtActivity-row:last-child { padding-bottom: 0; }
+.ExtActivity-rows { list-style: none; padding: 0; margin: 0; }
+.ExtActivity-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 14px 0;
+}
+.ExtActivity-row + .ExtActivity-row { border-top: 1px solid var(--control-bg); }
+.ExtTask-groups { display: grid; gap: 16px; }
+.ExtTask-groups:empty { display: none; }
+.ExtTask-group {
+  min-width: 0;
+  padding: 12px 16px 0;
+  border: 1px solid var(--control-bg);
+  border-radius: 10px;
+}
+.ExtTask-group > .ExtActivity-itemHeading { min-height: 36px; }
+.ExtTask-row .ExtActivity-itemHeading > h3 { font-size: 1.05rem; min-width: 0; }
+.ExtTask-detail { gap: 12px; }
+.ExtTask-goal {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--control-bg);
+}
+.ExtTask-goal h3 { font-size: .95em; }
+.ExtActivity-name, .ExtActivity-summary, .ExtActivity-detail, .ExtActivity-note, .ExtActivity-details {
+  overflow-wrap: anywhere;
+}
+.ExtActivity-name { color: var(--text-color); font-weight: 700; }
+.ExtActivity-name:hover { color: var(--link-color); }
+.ExtActivity-icon { margin-inline-end: 8px; color: var(--primary-color); }
+.ExtActivity-meta, .ExtActivity-note {
+  color: var(--ext-activity-secondary-text, color-mix(in srgb, var(--muted-color) 60%, var(--text-color)));
+}
+.ExtActivity-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.ExtAchievement-layout, .ExtAchievement-directory {
+  display: grid;
+  align-items: start;
+  min-width: 0;
+  gap: 16px;
+}
+.ExtAchievement-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.ExtAchievement-tree.is-branch {
+  --branch-indent: var(--ext-achievement-indent, 19px);
+  margin-block-start: 8px;
+  margin-inline-start: 12px;
+  padding-inline-start: var(--branch-indent);
+  border-inline-start: 1px solid var(--control-bg);
+}
+.ExtAchievement-tree.is-branch > .ExtAchievement-node {
+  position: relative;
+}
+.ExtAchievement-tree.is-branch > .ExtAchievement-node::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: calc(0px - var(--branch-indent));
+  inset-block-start: 25px;
+  inline-size: var(--branch-indent);
+  border-block-start: 1px solid var(--control-bg);
+}
+.ExtAchievement-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+  border: 1px solid var(--control-bg);
+  border-radius: 10px;
+  background: var(--body-bg);
+}
+.ExtAchievement-row:hover { border-color: var(--muted-color); }
+.ExtAchievement-row.is-selected {
+  border-color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 6%, var(--body-bg));
+}
+.ExtAchievement-link {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-block-size: 48px;
+  gap: 8px;
+  padding: 8px 11px;
+  line-height: 1.25;
+}
+.ExtAchievement-link:hover { text-decoration: none; }
+.ExtAchievement-link .ExtActivity-icon {
+  flex: 0 0 1.125rem;
+  text-align: center;
+  margin: 0;
+}
+.ExtAchievement-name { flex: 1; min-width: 0; }
+.ExtAchievement-link .ExtActivity-status { flex-shrink: 0; white-space: nowrap; font-weight: 500; }
+.ExtAchievement-row .ExtAchievement-toggle {
+  --button-bg: transparent;
+  --button-bg-hover: var(--control-bg);
+  inline-size: 44px;
+  flex-shrink: 0;
+}
+.ExtAchievement-directory > .Button { justify-self: start; }
+.ExtAchievement-unplaced h2 { margin-block-end: 8px; }
+.ExtAchievement-inspector { display: none; min-width: 0; }
+.ExtAchievement-overview {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--control-bg);
+  border-radius: 12px;
+}
+.ExtAchievement-suggestions { padding: 0; margin: 0; list-style: none; }
+.ExtAchievement-suggestions li + li { border-top: 1px solid var(--control-bg); }
+.ExtAchievement-suggestions a { display: flex; align-items: center; min-height: 44px; overflow-wrap: anywhere; }
+.ExtAchievement-branchPath { color: var(--muted-color); }
+.ExtAchievement-detail { gap: 14px; }
+.ExtAchievement-detail .ExtActivity-actions { justify-self: start; }
+.ExtAchievement-detail .ExtActivity-details { gap: 10px 12px; }
+.ExtAchievement-progress {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--control-bg);
+}
+.ExtAchievement-progress progress { width: 100%; }
+.ExtAchievement-progressLabel, .ExtAchievement-conditionHeading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+@media (min-width: 768px) {
+  .ExtAchievement-layout { grid-template-columns: minmax(0, 1fr) minmax(0, .92fr); gap: 22px; }
+  .ExtAchievement-inspector { display: grid; position: sticky; inset-block-start: 72px; align-content: start; gap: 8px; }
+}
+.ExtActivity-status {
+  display: inline-block;
+  justify-self: end;
+  background: var(--control-bg);
+  color: var(--text-color);
+  border-radius: 4px;
+  padding: 3px 7px;
+  font-size: .9em;
+}
+.ExtActivity-status.is-active { color: var(--link-color); font-weight: 700; }
+.ExtActivity-reward { font-weight: 600; }
+.ExtActivity-error, .ExtActivity-feedback > [role=alert] { color: var(--validation-error-color, #ad3029); }
+.ExtActivity-details {
+  display: grid;
+  grid-template-columns: minmax(5em, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px 16px;
+  margin: 0;
+}
+.ExtActivity-details dt { font-weight: 600; }
+.ExtActivity-details dd { margin: 0; }
+.ExtActivity-description { white-space: pre-line; overflow-wrap: anywhere; }
+.ExtActivity-progress progress { width: ~"min(100%, 22rem)"; accent-color: var(--primary-color); }
+.ExtActivity-history { min-width: 0; }
+.ExtActivity-history summary { cursor: pointer; padding: 10px 0; }
+.ExtActivity-condition ul { margin-block: 5px 0; padding-inline-start: 1.25em; }
+.ExtActivity-condition li + li { margin-block-start: 6px; }
+.ExtActivity :is(.ExtActivity-date, .ExtActivity-group) {
+  display: inline-flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: center;
+  gap: 6px 8px;
+}
+.ExtActivity :is(.ExtActivity-date, .ExtActivity-group) .FormControl {
+  width: auto;
+  max-width: 100%;
+  min-block-size: 44px;
+}
+@media (max-width: 540px) {
+  .ExtAchievement-tree { --ext-achievement-indent: 12px; }
+  .ExtAchievement-tree.is-branch { margin-inline-start: 6px; }
+  .ExtActivity-row { grid-template-columns: minmax(0, 1fr); }
+  .ExtActivity-row > :is(.Button, .ExtActivity-status) { justify-self: start; }
+  .ExtActivity-details { gap: 8px; }
+  .ExtActivity-form { width: 100%; }
+}

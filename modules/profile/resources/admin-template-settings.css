@@ -1,0 +1,16 @@
+.ExtTemplateSettings-group > p { margin: .5rem 0 0; }
+.ExtTemplateSettings-entry { display: grid; gap: .15rem; min-width: 0; }
+.ExtTemplateSettings-entry code { overflow-wrap: anywhere; }
+.ExtTemplateSettings-group .Button--link { padding-inline: .5rem; }
+.ExtTemplateSettings-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.ExtTemplateSettings-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 .75rem;
+}
+.ExtTemplateSettings-choices { margin: .75rem 0; border: 0; padding: 0; }
+.ExtTemplateSettings-choice { display: flex; align-items: end; gap: .5rem; margin-block-end: .5rem; }
+.ExtTemplateSettings-choice label { flex: 1; min-width: 0; margin: 0; }
+@media (max-width: 480px) {
+  .ExtTemplateSettings-pair { grid-template-columns: minmax(0, 1fr); }
+}

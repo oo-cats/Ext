@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    printf 'Usage: %s /path/to/ext-lua-runner\n' "$0" >&2
+    exit 2
+fi
+
+source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+lua_pkg=
+for candidate in lua5.5 lua-5.5 lua55 lua; do
+    if pkg-config --exists "$candidate >= 5.5" "$candidate < 5.6"; then
+        lua_pkg=$candidate
+        break
+    fi
+done
+if [ -z "$lua_pkg" ] || ! pkg-config --exists jansson libseccomp; then
+    printf 'Ext Lua runner requires Lua 5.5, Jansson and libseccomp development libraries.\n' >&2
+    exit 1
+fi
+
+output=$1
+case "$output" in
+    /*) ;;
+    *) output="$PWD/$output" ;;
+esac
+temporary=$(mktemp "$output.XXXXXX")
+trap 'rm -f -- "$temporary"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# pkg-config flags are compiler arguments, split intentionally.
+"${CC:-cc}" -std=c17 -O2 -Wall -Wextra -Werror -fstack-protector-strong \
+    -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now \
+    $(pkg-config --cflags "$lua_pkg" jansson libseccomp) \
+    "$source_dir/runner.c" -o "$temporary" \
+    $(pkg-config --libs "$lua_pkg" jansson libseccomp)
+chmod 0755 "$temporary"
+mv -fT -- "$temporary" "$output"

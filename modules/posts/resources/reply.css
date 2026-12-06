@@ -1,0 +1,66 @@
+.ExtReply-combo,
+.Button.ExtPosts-actionIcon {
+  --ext-post-action-size: 34px;
+
+  vertical-align: middle;
+  color: var(--control-color);
+  background: var(--control-bg);
+  border-radius: 999px;
+}
+
+.ExtReply-combo {
+  position: relative;
+  display: inline-flex;
+}
+
+.ExtReply-combo::after {
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block: 27%;
+  inline-size: 1px;
+  background: currentColor;
+  opacity: .24;
+  pointer-events: none;
+  content: "";
+}
+
+.Button.ExtPosts-actionIcon {
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--ext-post-action-size);
+  block-size: var(--ext-post-action-size);
+  padding: 0;
+  box-shadow: none;
+}
+
+.ExtReply-combo > .Button.ExtPosts-actionIcon {
+  color: inherit;
+  background: transparent;
+  border-radius: 0;
+}
+
+.ExtReply-combo > .Button:first-child {
+  border-start-start-radius: inherit;
+  border-end-start-radius: inherit;
+}
+
+.ExtReply-combo > .Button:last-child {
+  border-start-end-radius: inherit;
+  border-end-end-radius: inherit;
+}
+
+.Button.ExtPosts-actionIcon:is(:hover, :active, :focus-visible, [aria-pressed="true"]) {
+  color: var(--link-color);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.Button.ExtPosts-actionIcon:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .Button.ExtPosts-actionIcon {
+    --ext-post-action-size: 44px;
+  }
+}

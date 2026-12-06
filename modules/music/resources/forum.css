@@ -1,0 +1,222 @@
+.ExtMusic {
+    --music-surface: var(--body-bg, #fff);
+    --music-text: var(--text-color, #222);
+    --music-muted: var(--muted-color, #54616b);
+    --music-ink: var(--primary-color, #345b81);
+    --music-wash: color-mix(in srgb, var(--music-ink) 10%, var(--music-surface));
+    --music-line: color-mix(in srgb, var(--music-text) 13%, var(--music-surface));
+    --music-edge: 16px;
+    --music-size: 48px;
+    --music-gap: 8px;
+    --music-editor-space: 0px;
+    --music-bottom: calc(var(--music-edge) + var(--music-editor-space) + env(safe-area-inset-bottom, 0px));
+    --music-clearance: calc(var(--music-bottom) + var(--music-size) + var(--music-gap) + var(--music-edge) + env(safe-area-inset-top, 0px));
+    color: var(--music-text);
+    position: fixed;
+    z-index: calc(var(--zindex-modal-background, 1040) - 1);
+    inset-inline-end: calc(var(--music-edge) + env(safe-area-inset-right, 0px));
+    bottom: var(--music-bottom);
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: var(--music-gap);
+    width: calc(100% - 2 * var(--music-edge) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    max-width: 410px;
+    pointer-events: none;
+}
+
+.ExtMusic-rail, .ExtMusic-queue { pointer-events: auto; }
+body:has(#composer .Composer.visible) .ExtMusic { --music-editor-space: 64px; }
+body:has(#composer .Composer.visible.fullScreen) .ExtMusic { --music-editor-space: 88px; }
+body:has(#composer .Composer.minimized) .ExtMusic { --music-editor-space: 46px; }
+.ExtMusic-has-track .App-footer { padding-block-end: 72px; }
+.ExtMusic-has-track { scroll-padding-block-end: 72px; }
+
+.ExtMusic-rail, .ExtMusic-queue {
+    background: var(--music-surface);
+    box-shadow: 0 8px 30px rgba(8, 21, 30, .14);
+}
+
+.ExtMusic-rail {
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: center;
+    width: var(--music-size);
+    height: var(--music-size);
+    border-radius: 999px;
+    overflow: hidden;
+    box-shadow: inset 0 0 0 1px var(--music-line), 0 8px 30px rgba(8, 21, 30, .14);
+    transition: width 170ms ease;
+}
+.ExtMusic-rail.is-expanded { width: 100%; }
+.ExtMusic-bar[hidden], .ExtMusic-queue[hidden] { display: none; }
+
+.ExtMusic-bar {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 5px;
+    padding-inline: 9px 3px;
+    overflow: hidden;
+}
+
+.ExtMusic-track-meta { min-width: 0; display: grid; gap: 2px; text-align: start; }
+.ExtMusic-track-meta > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ExtMusic-track-meta small { color: var(--music-muted); }
+.ExtMusic-now { min-width: 0; }
+.ExtMusic-now .ExtMusic-track-meta { display: flex; align-items: baseline; gap: .35em; line-height: 17px; font-size: 13px; }
+.ExtMusic-now small { flex-shrink: 0; max-width: 40%; }
+.ExtMusic-error { color: var(--error-color, #a62631); }
+.ExtMusic-transport { display: flex; align-items: center; gap: 1px; }
+
+.ExtMusic-control, .ExtMusic-track-select, .ExtMusic-text-button {
+    color: inherit;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+}
+
+.ExtMusic-control {
+    display: inline-grid;
+    place-items: center;
+    width: 37px;
+    height: 40px;
+    border-radius: 10px;
+    font-size: 13px;
+}
+
+.ExtMusic-control:hover, .ExtMusic-control[aria-pressed=true], .ExtMusic-control[aria-expanded=true],
+.ExtMusic-text-button:hover, .ExtMusic-track-select:hover {
+    background: var(--music-wash);
+    color: var(--music-ink);
+}
+
+.ExtMusic-control:disabled { opacity: .4; cursor: default; background: transparent; color: inherit; }
+.ExtMusic-control:focus-visible, .ExtMusic-text-button:focus-visible, .ExtMusic-launcher:focus-visible,
+.ExtMusic-track-select:focus-visible, .ExtMusic input:focus-visible,
+.ExtMusic-ref-control:focus-visible, .ExtMusic-ref-menuItem:focus-visible {
+    outline: 2px solid var(--primary-color, #345b81);
+    outline-offset: 2px;
+}
+
+.ExtMusic-bar .ExtMusic-control { width: 34px; height: 40px; }
+.ExtMusic-bar .ExtMusic-control:focus-visible { outline-offset: -2px; }
+.ExtMusic-bar .ExtMusic-play {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: var(--music-ink);
+    color: var(--body-bg, #fff);
+    font-size: 14px;
+}
+
+.ExtMusic-progress {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px;
+    color: var(--music-muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+.ExtMusic input[type=range] {
+    height: 24px;
+    width: 100%;
+    margin: 0;
+    cursor: pointer;
+    accent-color: var(--music-ink);
+}
+
+.ExtMusic-progress input[type=range] { min-width: 0; height: 19px; }
+.ExtMusic input[type=range]:disabled { opacity: .55; cursor: default; }
+
+.ExtMusic-launcher {
+    display: grid;
+    flex: 0 0 var(--music-size);
+    place-items: center;
+    width: var(--music-size);
+    height: var(--music-size);
+    padding: 0;
+    border: 1px solid var(--music-line);
+    border-radius: 50%;
+    background: var(--music-surface);
+    color: var(--music-ink);
+    font-size: 18px;
+    cursor: pointer;
+}
+.ExtMusic-launcher:hover, .ExtMusic-launcher[aria-expanded=true] { background: var(--music-wash); }
+.ExtMusic-launcher:focus-visible { outline-offset: -4px; }
+
+.ExtMusic-queue {
+    display: flex;
+    flex-direction: column;
+    align-self: flex-start;
+    width: calc(100% - var(--music-size));
+    max-height: calc(100vh - var(--music-clearance));
+    max-height: ~"min(520px, calc(100dvh - var(--music-clearance)))";
+    padding: 4px 10px;
+    border: 1px solid var(--music-line);
+    border-radius: 15px;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+
+.ExtMusic-queue-header, .ExtMusic-options { display: flex; align-items: center; gap: 4px; }
+.ExtMusic-queue-header h2 { flex: 1; margin: 0; padding-inline-start: 7px; font-size: 14px; }
+.ExtMusic-text-button { min-height: 36px; padding: 0 8px; border-radius: 8px; color: var(--music-muted); }
+.ExtMusic-empty { margin: 0; padding: 16px 7px; color: var(--music-muted); }
+.ExtMusic-tracks {
+    min-height: 0;
+    max-height: 260px;
+    max-height: ~"min(260px, 36dvh)";
+    margin: 0;
+    padding: 0 2px 3px;
+    list-style: none;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+.ExtMusic-track { display: flex; align-items: center; margin: 1px 0; border-radius: 9px; }
+.ExtMusic-track.is-current { background: var(--music-wash); color: var(--music-ink); }
+.ExtMusic-track .ExtMusic-control { flex-shrink: 0; }
+.ExtMusic-track-select { flex: 1; display: flex; align-items: center; min-width: 0; gap: 4px; min-height: 42px; border-radius: 8px; }
+.ExtMusic-track-number { flex: 0 0 25px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.ExtMusic-options { border-top: 1px solid var(--music-line); padding-block: 2px; }
+.ExtMusic-volume { display: flex; align-items: center; gap: 8px; margin: 0 4px 0 auto; width: 41%; max-width: 145px; }
+
+.ExtMusic-author-form { display: grid; gap: 10px; }
+.ExtMusic-author-form label { display: grid; gap: 4px; }
+.ExtMusic-author-form > .Button { justify-self: start; }
+.ExtMusic-registrationFile { overflow-wrap: anywhere; }
+.ExtMusic-registrationActions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+@media (max-width: 767px) {
+    body:has(.ExtAttachments-page):not(:has(.Composer.visible, .Composer.minimized)) .ExtMusic {
+        --music-size: var(--ext-music-header-size, 44px);
+        --music-bottom: auto;
+        --music-clearance: calc(var(--header-height-phone) + var(--music-gap) + env(safe-area-inset-bottom, 0px));
+        inset-block-start: calc((var(--header-height-phone) - var(--music-size)) / 2);
+        max-width: calc(100% - 56px - var(--music-edge));
+        flex-direction: column;
+    }
+    body:has(.ExtAttachments-page):not(:has(.Composer.visible, .Composer.minimized)) .ExtMusic-rail:not(.is-expanded) {
+        box-shadow: none;
+    }
+}
+
+@media (max-width: 600px) {
+    .ExtMusic { --music-edge: 8px; }
+    .ExtMusic-control { width: 42px; height: 44px; }
+    .ExtMusic-track-select { min-height: 44px; }
+}
+
+@media (max-width: 360px) {
+    .ExtMusic-progress { grid-template-columns: minmax(0, 1fr); }
+    .ExtMusic-progress > span { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ExtMusic-rail { transition: none; }
+}

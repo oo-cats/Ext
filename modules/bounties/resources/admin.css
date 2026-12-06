@@ -1,0 +1,56 @@
+.ExtBountyAdmin-muted { color: var(--muted-color); }
+.ExtBountyAdmin-templateLimits {
+  min-inline-size: 0;
+  margin: .8rem 0 1rem;
+  padding: .55rem .75rem .75rem;
+  border: 1px solid var(--control-bg);
+  border-radius: var(--border-radius);
+}
+.ExtBountyAdmin-templateLimits legend {
+  width: auto;
+  margin: 0;
+  padding-inline: .25rem;
+  border: 0;
+  font-size: inherit;
+  font-weight: 600;
+}
+.ExtBountyAdmin-templateLimits p { margin: .3rem 0 0; }
+.ExtBountyAdmin-limitCurrencies {
+  display: grid;
+  grid-template-columns: ~"repeat(auto-fill, minmax(min(100%, 9rem), 1fr))";
+  gap: .6rem .75rem;
+}
+.ExtBountyAdmin-limitField { min-inline-size: 0; overflow-wrap: anywhere; }
+.ExtBountyAdmin-limitField .ExtCommunity-field { margin: 0; }
+.ExtBountyAdmin-limitField .FormControl[aria-invalid="true"] { border-color: var(--error-color, #bd2828); }
+.ExtBountyAdmin-listControls { display: flex; flex-wrap: wrap; align-items: end; }
+.ExtBountyAdmin-listControls { gap: .65rem; margin-block-end: .75rem; }
+.ExtBountyAdmin-listControls .ExtCommunity-field { margin: 0; }
+.ExtBountyAdmin-record {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: .55rem 1rem;
+  padding-block: .7rem;
+  border-block-start: 1px solid var(--control-bg);
+}
+.ExtBountyAdmin-recordTitle,
+.ExtBountyAdmin-recordMeta,
+.ExtBountyAdmin-recordActions { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .55rem; }
+.ExtBountyAdmin-recordTitle a { font-weight: bold; min-inline-size: 0; overflow-wrap: anywhere; }
+.ExtBountyAdmin-recordAmount,
+.ExtBountyAdmin-recordMeta { overflow-wrap: anywhere; min-inline-size: 0; }
+.ExtBountyAdmin-recordMeta { font-size: .9em; margin-block-start: .25rem; }
+.ExtBountyAdmin-status {
+  color: var(--control-color);
+  background: var(--control-bg);
+  padding: .12rem .45rem;
+  border-radius: var(--border-radius);
+  font-size: .85em;
+}
+.ExtBountyAdmin-status[data-phase="collecting"] { color: var(--link-color); }
+@media (max-width: 680px) {
+  .ExtBountyAdmin-record { grid-template-columns: minmax(0, 1fr); }
+  .ExtBountyAdmin-recordAmount { justify-self: start; }
+  .ExtBountyAdmin-records .Button, .ExtBountyAdmin-cancel .Button { min-block-size: 44px; }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "ext-canvas-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "@napi-rs/canvas": "1.0.13",
+    "ws": "8.23.1"
+  }
+}

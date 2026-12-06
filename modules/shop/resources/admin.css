@@ -1,0 +1,83 @@
+.ExtShop-styleActions,
+.ExtShop-listingSummary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem .75rem;
+}
+
+.ExtShop-productForm .ExtShop-priceFields {
+  align-items: flex-end;
+}
+
+.ExtShop-productForm .ExtShop-priceFields > .ExtCommunity-field {
+  flex: 1 1 9rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.ExtShop-productForm .ExtCommunity-field {
+  min-width: 0;
+}
+
+.ExtAdmin-shell .ExtAdmin-toolbar.ExtShop-orderLookup {
+  align-items: end;
+}
+
+.ExtShop-orderLookup > .ExtCommunity-field {
+  flex: 1 1 9rem;
+  min-inline-size: 0;
+  max-inline-size: 13rem;
+  margin: 0;
+}
+
+.ExtShop-productForm :is(.ExtShop-styleOptions, .ExtShop-bundleOptions, .ExtShop-priceRow, .ExtShop-listingSummary) {
+  border-bottom: 1px solid var(--control-bg);
+  padding-bottom: .75rem;
+}
+
+.ExtShop-productForm .ExtShop-priceRow + .ExtShop-priceRow {
+  padding-top: .75rem;
+}
+
+.ExtShop-versionPicker .ExtAdmin-row > span {
+  min-width: 0;
+}
+
+.ExtShop-productForm :is(.ExtShop-styleOptions, .ExtShop-versionPicker, .ExtShop-listingSummary) p {
+  margin: 0;
+}
+
+.ExtShop-listingSummary {
+  justify-content: start;
+  overflow-wrap: anywhere;
+}
+
+.ExtShop-productForm .ExtShop-bundleOptions :is(h3, p) {
+  margin: 0;
+}
+
+.ExtShop-bundleItemLabel {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+.ExtShop-bundleOptions .ExtShop-bundleActions {
+  gap: .25rem;
+}
+
+.ExtShop-bundleActions > .Button {
+  min-inline-size: 36px;
+  min-block-size: 36px;
+}
+
+.ExtShop-bundlePicker > .Button {
+  justify-self: start;
+}
+
+@media (pointer: coarse) {
+  .ExtShop-bundleActions > .Button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}

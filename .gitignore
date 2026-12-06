@@ -1,0 +1,8 @@
+/vendor/
+node_modules/
+/modules/lua/runtime/.build/
+.env
+.env.*
+/.preview.env
+/.phpunit.cache/
+.DS_Store

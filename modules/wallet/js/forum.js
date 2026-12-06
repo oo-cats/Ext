@@ -1,0 +1,269 @@
+(() => {
+  'use strict';
+  const { api, button, formatAmount, createPagedList } = window.ExtCommunity;
+  const reg = flarum.reg;
+  const quiet = { showError: () => false };
+  const read = path => api(path, 'GET', undefined, quiet);
+  const member = () => app.session.user?.id() ?? null;
+  const walletUrl = (user, currencyId, transactionId) => app.route('ext.wallet.profile', {
+    username: user.slug(), ...(currencyId ? { currencyId } : {}), ...(transactionId ? { transactionId } : {}),
+  });
+  const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+
+  const sourceNames = {
+    task_claim: '任务奖励', achievement_award: '成就奖励', post_tip: '帖子打赏', invitation: '邀请注册奖励',
+  };
+  const bountyNames = { bounty_hold: '悬赏托管', bounty_award: '悬赏到账', reverse: '悬赏退回' };
+
+  function transactionName(transaction) {
+    const source = transaction.source;
+    if (source?.kind === 'shop_order') return source.orderId ? '商城付款' : '商城入账';
+    if (source?.kind === 'shop_refund') return source.orderId ? '商城退款' : '商城退回';
+    if (source?.kind === 'bounty' && Object.hasOwn(bountyNames, transaction.kind)) return bountyNames[transaction.kind];
+    if (source && Object.hasOwn(sourceNames, source.kind)) return sourceNames[source.kind];
+    return transaction.reversalOf ? '交易撤销' : '余额变动';
+  }
+
+  function routeId(name) {
+    const value = m.route.param(name);
+    return typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n ? value : '';
+  }
+
+  const message = (text, retry) => m('.ExtWallet-message', [
+    m('span', { role: retry ? 'alert' : 'status' }, text),
+    retry ? button('重试', retry) : null,
+  ]);
+  const signIn = () => m('.ExtWallet-message', [
+    m('span', '登录后查看余额和收支明细。'),
+    button('登录', () => app.modal.show(() => reg.asyncModuleImport('flarum/forum/components/LogInModal')), false, true),
+  ]);
+
+  app.initializers.add('local-ext-wallet', () => {
+    const Page = reg.get('core', 'common/components/Page');
+    const UserPage = reg.get('core', 'forum/components/UserPage');
+    const LinkButton = reg.get('core', 'common/components/LinkButton');
+    const DefaultResolver = reg.get('core', 'common/resolvers/DefaultResolver');
+    const { extend } = reg.get('core', 'common/extend');
+
+    class WalletPage extends UserPage {
+      oninit(vnode) {
+        super.oninit(vnode);
+        this.loadUser(m.route.param('username'));
+      }
+
+      show(user) {
+        if (this.removed) return;
+        super.show(user);
+        this.syncRoute();
+        if (this.actor) app.setTitle('我的钱包');
+      }
+
+      onbeforeupdate(vnode, previous) {
+        this.syncRoute();
+        return super.onbeforeupdate?.(vnode, previous);
+      }
+
+      onremove(vnode) {
+        this.removed = true;
+        super.onremove?.(vnode);
+      }
+
+      syncRoute() {
+        const owner = this.user?.id();
+        const actor = owner === member() ? owner : null;
+        if (this.actor !== actor) {
+          this.actor = actor;
+          this.balances = actor ? { currencies: new Map() } : null;
+          this.activity = null;
+        }
+        if (!actor) return;
+        const transactionId = routeId('transactionId');
+        const currencyId = transactionId ? '' : routeId('currencyId');
+        if (!transactionId && !this.balances.items && !this.balances.error) this.loadBalances(this.balances);
+        if (this.activity?.currencyId !== currencyId || this.activity?.transactionId !== transactionId) {
+          const activity = createPagedList(async cursor => {
+            if (transactionId) {
+              const { data, meta } = await read('/wallet/transactions/' + transactionId);
+              return { data: [{ ...data, currencies: meta?.currencies }] };
+            }
+            const query = new URLSearchParams();
+            if (currencyId) query.set('currencyId', currencyId);
+            if (cursor !== null) query.set('cursor', cursor);
+            return read('/wallet/transactions' + (query.size ? '?' + query.toString() : ''));
+          }, () => !this.removed && member() === actor && this.activity === activity);
+          this.activity = Object.assign(activity, { currencyId, transactionId });
+          this.loadActivity(activity);
+        }
+      }
+
+      async loadBalances(balances) {
+        if (balances.busy) return;
+        const actor = this.actor;
+        const current = () => !this.removed && member() === actor && this.balances === balances;
+        balances.busy = true;
+        balances.error = false;
+        try {
+          const { data } = await read('/wallet/balances');
+          if (!current()) return;
+          balances.items = data;
+          balances.currencies = new Map(data.map(({ currency }) => [currency.id, currency]));
+        } catch {
+          if (current()) balances.error = true;
+        } finally {
+          if (current()) {
+            balances.busy = false;
+            m.redraw();
+          }
+        }
+      }
+
+      async loadActivity(activity, cursor = null, retry = false) {
+        await (retry ? activity.retry() : activity.load(cursor));
+        if (!this.removed && this.activity === activity) m.redraw();
+      }
+
+      async openBounty(activity, transaction) {
+        if (activity.openingBounty) return;
+        const actor = this.actor;
+        const route = m.route.get();
+        const current = () => !this.removed && member() === actor && this.activity === activity && m.route.get() === route;
+        activity.bountyError = null;
+        activity.openingBounty = transaction.id;
+        try {
+          const { data } = await read('/bounties/' + encodeURIComponent(transaction.source.id));
+          if (current()) m.route.set(app.route('discussion', { id: data.discussionId }));
+        } catch {
+          if (current()) activity.bountyError = transaction.id;
+        } finally {
+          if (current()) {
+            activity.openingBounty = null;
+            m.redraw();
+          }
+        }
+      }
+
+      balancesView() {
+        const balances = this.balances;
+        return m('section.ExtWallet-section', { 'aria-labelledby': 'ext-wallet-balances' }, [
+          m('h3#ext-wallet-balances', '余额'),
+          balances.busy ? message('正在读取余额…') : null,
+          balances.error ? message('余额读取失败。', () => this.loadBalances(balances)) : null,
+          balances.items?.length === 0 ? message('暂无币种。') : null,
+          balances.items?.length ? m('ul.ExtWallet-balances', balances.items.map(({ currency, amount }) =>
+            m('li.ExtWallet-balance', { key: currency.id }, [
+              m('div.ExtWallet-balanceLabel', [currency.name, currency.enabled ? null : m('small', '已停用')]),
+              m('strong.ExtWallet-balanceAmount', formatAmount(amount, currency.scale)),
+            ]))) : null,
+        ]);
+      }
+
+      transactionView(transaction, activity) {
+        const source = transaction.source;
+        const date = new Date(transaction.postedAt);
+        return m('li.ExtWallet-entry', { key: transaction.id }, [
+          m('.ExtWallet-entryInfo', [
+            m('strong', transactionName(transaction)),
+            m('time', { datetime: transaction.postedAt }, dateFormat.format(date)),
+            source?.orderId ? m(LinkButton, {
+              className: 'Button Button--text', href: app.route('ext.shop.order', { id: source.orderId }),
+            }, '查看订单') : null,
+            source?.kind === 'bounty' && source.id ? button(
+              activity.openingBounty === transaction.id ? '正在打开…' : '查看悬赏',
+              () => this.openBounty(activity, transaction), Boolean(activity.openingBounty),
+            ) : null,
+            activity.bountyError === transaction.id ? m('small[role=status]', '当前无法查看该悬赏。') : null,
+          ]),
+          m('ul.ExtWallet-amounts', transaction.movements.map(line => {
+            const currency = transaction.currencies?.[line.currencyId] ?? this.balances.currencies.get(line.currencyId);
+            const debit = line.amount.startsWith('-');
+            const direction = debit ? '支出' : '收入';
+            const sign = debit ? '' : '+';
+            const value = currency ? sign + formatAmount(line.amount, currency.scale) + ' ' + currency.name : '币种信息不可用';
+            return m('li', { key: line.currencyId }, [m('small', direction), ' ', m('strong', value)]);
+          })),
+        ]);
+      }
+
+      activityView() {
+        const activity = this.activity;
+        if (activity.transactionId) {
+          const unavailable = activity.failure?.error?.response?.errors?.[0]?.code === 'transaction_not_found';
+          return m('section.ExtWallet-section', { 'aria-labelledby': 'ext-wallet-transactions' }, [
+            m('.ExtWallet-sectionHead', [
+              m('h3#ext-wallet-transactions', '流水详情'),
+              m(LinkButton, { className: 'Button Button--text', href: walletUrl(this.user) }, '查看全部流水'),
+            ]),
+            activity.items?.length ? m('ul.ExtWallet-entries', activity.items.map(row => this.transactionView(row, activity))) : null,
+            activity.busy ? message('正在读取流水…') : null,
+            activity.failure ? (unavailable ? message('当前无法查看这笔流水。')
+              : message('流水读取失败。', () => this.loadActivity(activity, null, true))) : null,
+          ]);
+        }
+        const currencies = this.balances.currencies;
+        const changeCurrency = event => m.route.set(walletUrl(this.user, event.target.value));
+        return m('section.ExtWallet-section', { 'aria-labelledby': 'ext-wallet-transactions' }, [
+          m('.ExtWallet-sectionHead', [
+            m('h3#ext-wallet-transactions', '收支明细'),
+            m('label.ExtWallet-filter', [
+              '币种',
+              m('select.FormControl', { value: activity.currencyId, onchange: changeCurrency }, [
+                m('option', { value: '' }, '全部币种'),
+                activity.currencyId && !currencies.has(activity.currencyId)
+                  ? m('option', { value: activity.currencyId }, '所选币种') : null,
+                [...currencies.values()].map(currency => m('option', {
+                  value: currency.id,
+                }, currency.name + (currency.enabled ? '' : '（已停用）'))),
+              ]),
+            ]),
+          ]),
+          activity.items?.length ? m('ul.ExtWallet-entries', activity.items.map(row => this.transactionView(row, activity))) : null,
+          !activity.busy && !activity.failure && activity.items?.length === 0 ? message('暂无收支记录。') : null,
+          activity.busy ? message('正在读取明细…') : null,
+          activity.failure ? message('明细读取失败。', () => this.loadActivity(activity, null, true)) : null,
+          activity.nextCursor && !activity.busy && !activity.failure
+            ? button('加载更多', () => this.loadActivity(activity, activity.nextCursor)) : null,
+        ]);
+      }
+
+      content() {
+        let body;
+        if (this.actor) body = this.activity.transactionId ? this.activityView() : [this.balancesView(), this.activityView()];
+        else if (member()) body = message('钱包仅本人可见。');
+        else body = signIn();
+        return m('section.ExtWallet', { 'aria-labelledby': 'ext-wallet-title' }, [
+          m('h2.ExtWallet-title#ext-wallet-title', '钱包'), body,
+        ]);
+      }
+    }
+
+    class WalletResolver extends DefaultResolver {
+      makeKey() { return `${this.routeName}:${m.route.param('username')}`; }
+    }
+
+    class WalletEntryPage extends Page {
+      oninit(vnode) {
+        super.oninit(vnode);
+        const user = app.session.user;
+        if (user) m.route.set(walletUrl(user, routeId('currencyId'), routeId('transactionId')), undefined, { replace: true });
+        else app.setTitle('我的钱包');
+      }
+
+      view() {
+        return app.session.user ? null : m('.ExtCommunity.ExtWallet.container', [
+          m('h1.ExtWallet-title', '我的钱包'), signIn(),
+        ]);
+      }
+    }
+
+    app.routes['ext.wallet'] = { path: '/wallet', component: WalletEntryPage };
+    app.routes['ext.wallet.profile'] = { ...app.routes.user, path: '/u/:username/wallet', component: WalletPage, resolverClass: WalletResolver };
+    extend(UserPage.prototype, 'navItems', function (items) {
+      const user = this.user;
+      if (user && user.id() === member()) {
+        items.add('ext-wallet', m(LinkButton, { icon: 'fas fa-wallet', href: walletUrl(user) }, '钱包'), 81);
+      }
+    });
+  });
+})();
+
+module.exports = {};

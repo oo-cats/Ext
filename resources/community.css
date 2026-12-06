@@ -1,0 +1,276 @@
+.ExtCommunity { max-width: 960px; padding: 1.5rem 1rem 3rem; }
+.ExtCommunity-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .8rem 0; }
+.ExtCommunity-list { list-style: none; margin: 0; padding: 0; }
+.ExtCommunity-field { display: block; margin: .55rem 0; }
+.ExtCommunity-field .FormControl { width: 100%; margin-top: .25rem; }
+.ExtCommunity-toggle { display: block; margin: .55rem 0; }
+.ExtCommunity-error { color: var(--validation-error-color, #ad3029); }
+.ExtAdmin-shell .ExtAdmin-section[hidden] { display: none; }
+.ExtAdmin-shell .ExtAdmin-nav, .ExtAdmin-shell .ExtAdmin-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ExtAdmin-shell :is(.ExtAdmin-nav, .ExtAdmin-subnav) > .Button {
+  --button-bg: transparent;
+  --button-bg-hover: var(--control-bg);
+  min-block-size: 36px;
+}
+.ExtAdmin-shell .ExtAdmin-nav {
+  border-bottom: 1px solid var(--control-bg);
+  padding-block-start: 8px;
+}
+.ExtAdmin-shell .ExtAdmin-nav > .Button {
+  border-radius: 6px 6px 0 0;
+  border-bottom: 2px solid transparent;
+  padding-inline: 12px;
+}
+.ExtAdmin-shell .ExtAdmin-nav > [aria-pressed=true] {
+  border-bottom-color: var(--primary-color);
+  color: var(--text-color);
+  font-weight: 700;
+}
+.ExtAdmin-shell .ExtAdmin-subnav { margin-block-end: 14px; }
+.ExtAdmin-shell .ExtAdmin-subnav > .Button {
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+.ExtAdmin-shell .ExtAdmin-subnav > [aria-pressed=true] {
+  background: var(--control-bg);
+  color: var(--text-color);
+  font-weight: 700;
+}
+.ExtAdmin-shell :is(.ExtAdmin-nav, .ExtAdmin-subnav) > .Button:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: -2px;
+}
+.ExtAdmin-shell .ExtAdmin-page, .ExtAdmin-shell .ExtAdmin-stack {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.ExtAdmin-shell :is(.ExtAdmin-heading, .ExtAdmin-row, .ExtAdmin-toolbar) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.ExtAdmin-shell :is(.ExtAdmin-heading, .ExtAdmin-row) { justify-content: space-between; }
+.ExtAdmin-shell .ExtAdmin-heading :is(h2, h3) { margin: 0; }
+.ExtAdmin-shell .ExtAdmin-panel {
+  min-width: 0;
+  border: 1px solid var(--control-bg);
+  border-radius: var(--ext-admin-panel-radius, 8px);
+  padding: 14px;
+}
+.ExtAdmin-shell .ExtAdmin-panel > :is(h2, h3):first-child { margin-block-start: 0; }
+.ExtAdmin-postSettings { padding-block-start: .85rem; }
+.ExtAdmin-postSettings .ExtensionPage-settings { border-block-end: 1px solid var(--control-bg); }
+.ExtAdmin-permissionsNote { margin-block: .8rem; color: var(--text-color); }
+.ExtAdmin-permissionsScrollNote { display: none; }
+.ExtAdmin-quotaFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 .75rem;
+}
+.ExtAdmin-quotaLookup .ExtCommunity-field { flex: 1 1 9rem; margin: 0; }
+.ExtAdmin-shell .ExtAdmin-quotaLookup { align-items: end; }
+@media (max-width: 520px) {
+  .ExtAdmin-quotaFields { grid-template-columns: minmax(0, 1fr); }
+}
+.ExtAdmin-shell .ExtAdmin-list { list-style: none; padding: 0; margin: 0; }
+.ExtAdmin-shell .ExtAdmin-row { padding: 10px 0; overflow-wrap: anywhere; }
+.ExtAdmin-shell .ExtAdmin-row + .ExtAdmin-row { border-top: 1px solid var(--control-bg); }
+.ExtAdmin-shell .ExtAdmin-meta { color: var(--muted-color); font-size: .92em; overflow-wrap: anywhere; }
+.ExtPostAdmin-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  margin-block-end: .5rem;
+}
+.ExtPostTypes-title { margin: 0; font-size: 1.12em; }
+.ExtPostAdmin-list {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--control-bg);
+  border-radius: 8px;
+  list-style: none;
+}
+.ExtPostAdmin-entry + .ExtPostAdmin-entry { border-block-start: 1px solid var(--control-bg); }
+.ExtPostAdmin-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .3rem .65rem;
+  padding: .4rem .65rem;
+}
+.ExtPostTypes-row { grid-template-columns: minmax(7rem, 20%) minmax(0, 1fr) auto; }
+.ExtPostAdmin-name { min-inline-size: 0; font-weight: 600; overflow-wrap: anywhere; }
+.ExtPostAdmin-actions, .ExtPostTypes-combinations { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; min-inline-size: 0; }
+.ExtPostAdmin-actions { justify-content: flex-end; }
+.ExtPostAdmin-action.Button {
+  min-block-size: 32px;
+  padding: .25rem .5rem;
+  --button-bg: transparent;
+  --button-bg-hover: var(--control-bg);
+  --button-color: var(--link-color);
+}
+.ExtPostTypes-enable {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  padding-inline: .35rem;
+  min-block-size: 32px;
+  font-weight: normal;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ExtPostTypes-enable input { margin: 0; accent-color: var(--primary-color); }
+.ExtPostTypes-enable:has(input:disabled) { color: var(--muted-color); cursor: default; }
+.ExtPostTypes-ruleTag {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  max-inline-size: 100%;
+  padding: .15rem .25rem .15rem 0;
+  border: 0;
+  border-radius: var(--border-radius);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.ExtPostTypes-ruleTag:hover { background: var(--control-bg); }
+.ExtPostTypes-removeMark { color: var(--muted-color); }
+:is(.ExtPostTypes-ruleTag, .ExtPostAdmin-name, .ExtPostTemplate-context) .TagsLabel {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-inline-size: 100%;
+}
+.ExtPostTypes-ruleTag.is-disabled, .ExtPostTypes-ruleTag:disabled, .ExtPostTypes-add:disabled { opacity: .55; }
+.ExtPostTypes-add.Button { inline-size: 28px; min-block-size: 28px; padding: 0; }
+.ExtPostTypes-add:disabled { cursor: default; }
+.ExtPostTypes-ruleTag .TagLabel-name, .ExtPostAdmin-name .TagLabel-name { overflow-wrap: anywhere; }
+:is(.ExtPostAdmin-heading .Button, .ExtPostAdmin-action, .ExtPostTypes-ruleTag, .ExtPostTypes-add, .ExtPostTypes-enable input):focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+.ExtPostTemplate-settings { margin-block-start: 1.5rem; }
+.ExtPostTemplate-list .ExtPostAdmin-row > .Button { justify-self: end; }
+.ExtPostTemplate-tags { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .5rem; }
+.ExtPostTemplate-status { color: var(--muted-color); font-weight: normal; }
+.ExtPostTemplate-list .ExtPostAdmin-action.Button { white-space: nowrap; }
+.ExtPostTemplate-pick > .fa-plus { margin-inline-end: .3rem; }
+@media (max-width: 767px) {
+  .ExtAdmin-permissionsScrollNote { display: inline; }
+  .ExtPostTypes-row { display: flex; flex-wrap: wrap; }
+  .ExtPostTypes-row > .ExtPostTypes-combinations { flex: 1 1 8rem; }
+  .ExtPostTypes-row > .ExtPostAdmin-actions { margin-inline-start: auto; }
+  .ExtPostAdmin-heading .Button, .ExtPostAdmin-action.Button, .ExtPostTypes-enable { min-block-size: 44px; }
+}
+.ExtPostTemplate-context { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.ExtPostTemplate-context > span:last-child { color: var(--muted-color); }
+.ExtPostTemplate-editor { margin-top: .75rem; }
+.ExtPostTemplate-editor .TextEditor-editor {
+  min-height: 16rem;
+  width: 100%;
+  resize: vertical;
+  padding: .6rem .75rem;
+  border: 1px solid var(--control-bg);
+  border-radius: .4rem;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.ExtPostTemplate-editor .TextEditor-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin: .5rem 0; padding: 0; list-style: none; }
+@media (max-width: 767px) {
+  .ExtPostTemplate-editor .ExtPostTemplate-submit > .Button { min-block-size: 44px; }
+  .ExtPostTemplate-editor .TextEditor-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    flex-basis: 100%;
+    margin-inline: 0;
+  }
+}
+.ExtPostTemplate-preview { padding: .5rem .75rem; margin: .75rem 0; border: 1px solid var(--control-bg); border-radius: .4rem; }
+.ExtPostTemplate-preview img { max-inline-size: 100%; }
+.ExtPostTemplate-preview .ExtPosts-tocTarget { scroll-margin-block-start: calc(var(--header-height) + .75rem); }
+.ExtPosts-toc { border-inline-start: 2px solid var(--control-bg); margin-block: 1rem; }
+.ExtPosts-toc ol { list-style: none; margin-block: 0; padding-inline-start: 1.25rem; }
+.TextEditor-editorContainer:has(> .ExtEditorCompletion) { position: relative; }
+.ExtEditorCompletion { position: absolute; inset: 0; pointer-events: none; }
+.ExtEditorCompletion .Dropdown-menu {
+  display: block;
+  width: 22rem;
+  max-width: calc(100vw - 12px);
+  max-height: ~"min(11rem, 50vh)";
+  margin: 0;
+  overflow-y: auto;
+  pointer-events: auto;
+}
+.ExtEditorCompletion .ExtEditorCompletion-types { max-height: ~"min(14rem, 50vh)"; }
+.ExtEditorCompletion .Dropdown-menu > li > button { display: flex; gap: .75rem; justify-content: space-between; }
+.ExtEditorCompletion .Dropdown-menu > li > button span { overflow: hidden; text-overflow: ellipsis; }
+.ExtEditorCompletion .Dropdown-menu > li > button small { flex-shrink: 0; }
+.Post-body p:has(> .ExtPosts-indent:first-child) { text-indent: 2em; }
+.ExtPosts-font[data-font="sans"] { font-family: system-ui, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif; }
+.ExtPosts-font[data-font="serif"] { font-family: "Noto Serif CJK SC", "Songti SC", SimSun, Georgia, serif; }
+.ExtPosts-font[data-font="mono"] { font-family: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace; }
+.ExtPosts-typographyMenu,
+.ExtPosts-typographySizes {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-width: calc(100vw - 16px);
+  border: 1px solid var(--control-bg);
+  border-radius: var(--border-radius, 6px);
+  background: var(--body-bg);
+  color: var(--text-color);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .16);
+}
+.ExtPosts-typographyMenu {
+  padding: 6px;
+  visibility: hidden;
+}
+.ExtPosts-typographyMenu:popover-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.ExtPosts-typographyMenu select { min-width: 0; }
+.ExtPosts-typographyMenu [role="alert"] { grid-column: 1 / -1; }
+.ExtPosts-typographySize {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .35rem;
+  min-width: 0;
+  white-space: nowrap;
+}
+.ExtPosts-typographySizes {
+  --ext-typography-size-row-height: 36px;
+  box-sizing: border-box;
+  max-height: calc(5 * var(--ext-typography-size-row-height) + 2px);
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  visibility: hidden;
+}
+.ExtPosts-typographySizes > button {
+  display: block;
+  width: 100%;
+  height: var(--ext-typography-size-row-height);
+  padding-inline: .65rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ExtPosts-typographySizes > button:is(:hover, :focus-visible, [aria-selected="true"]) {
+  background: var(--control-bg);
+}
+.ExtPosts-typographySizes > button:focus-visible { outline-offset: -2px; }

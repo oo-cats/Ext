@@ -1,0 +1,19 @@
+.ExtDraft-box { padding-block: 1.25rem 2rem; }
+.ExtDraft-rows { list-style: none; margin: 0 0 .8rem; padding: 0; }
+.ExtDraft-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .6rem 1rem;
+  padding-block: .8rem;
+  border-block-start: 1px solid var(--control-bg);
+}
+.ExtDraft-info { display: grid; gap: .2rem; overflow-wrap: anywhere; }
+.ExtDraft-info small { color: var(--muted-color); }
+.ExtDraft-targetStatus { font-size: .9em; }
+.ExtDraft-rowActions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.ExtDraft-text textarea { width: 100%; }
+.ExtDraft-recoveryActions { margin-block-start: .75rem; }
+@media (max-width: 680px) {
+  .ExtDraft-row { grid-template-columns: minmax(0, 1fr); }
+}
