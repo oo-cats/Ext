@@ -1,0 +1,102 @@
+.ExtDesk { max-width: 880px; }
+.ExtDesk-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+.ExtDesk-stack > :is(button, small) { justify-self: start; }
+.ExtDesk-stack label { font-weight: 500; margin: 0; }
+.ExtDesk-stack label > .FormControl { margin-top: 6px; }
+.ExtDesk-stack :is(.FormControl, label) { min-width: 0; max-width: 100%; }
+.ExtDesk-stack > h2:not(:first-child) { margin-top: 12px; }
+.ExtDesk-stack summary { cursor: pointer; color: var(--link-color); padding-block: 8px; }
+.ExtDesk-stack summary + .ExtDesk-stack { padding-block: 8px; }
+.ExtBook .ExtDesk-inset { padding: 16px; background: var(--control-bg); border-radius: 10px; }
+.ExtDesk-inset .FormControl { background: var(--body-bg); }
+.ExtDesk-publication { padding-block: 1rem; border-top: 1px solid var(--book-line); }
+.ExtDesk-publication h2 a { color: inherit; }
+.ExtDesk-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 14px; }
+.ExtDesk-filters .ExtDesk-tabs { margin-bottom: 0; flex: 1 1 auto; }
+.ExtDesk-filters .FormControl { width: 16rem; max-width: 100%; }
+.ExtDesk-count { margin-inline-start: .35em; font-size: .9em; font-variant-numeric: tabular-nums; }
+.ExtDesk-live { font-size: 13px; }
+.ExtDesk-state { padding: .25em .65em; background: var(--control-bg); border-radius: var(--border-radius); }
+.ExtDesk-state[data-state=ready], .ExtDesk-state[data-state=failed] { color: var(--text-color); font-weight: 600; }
+.ExtDesk-state[data-state=failed] { border-inline-start: 3px solid var(--primary-color); }
+.ExtDesk-manuscript { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; padding-block: 9px; }
+.ExtDesk-manuscript > :first-child { flex: 1 1 12rem; }
+.ExtDesk-manuscript + .ExtDesk-manuscript { border-top: 1px solid var(--book-line); }
+.ExtDesk-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(~"min(100%, 160px)", 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.ExtBook.ExtDesk-create { max-width: 580px; }
+.ExtDesk-create form { margin-top: 20px; }
+.ExtDesk-create fieldset { min-width: 0; border: 0; }
+.ExtDesk-preset, .ExtDesk-scope, .ExtDesk-choice { overflow-wrap: anywhere; min-width: 0; }
+.ExtDesk-preset summary, .ExtDesk-scope summary { cursor: pointer; color: var(--link-color); padding-block: 8px; }
+.ExtDesk-numbering { align-items: center; margin-block: 10px; }
+.ExtDesk-numbering .ExtBook-check { min-height: 36px; margin: 0; }
+.ExtDesk-preset .ExtBook-check { display: inline-flex; align-items: center; gap: 6px; }
+.ExtCollect input, .ExtBook-check input { accent-color: var(--primary-color); }
+.ExtCollect .Button:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+.ExtCollect .Modal-body { overflow-wrap: anywhere; }
+.ExtCollect .Modal-body fieldset, .ExtCollect fieldset.Modal-body { border: 0; margin: 0; }
+.ExtCollect-list { overflow-y: auto; max-height: ~"min(55vh, 27rem)"; margin-block: 10px; }
+.ExtCollect-check, .ExtCollect-options, .ExtCollect-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ExtCollect-options { flex-wrap: wrap; justify-content: flex-end; }
+.ExtCollect-check { font-weight: 400; margin: 0; padding-block: 10px; cursor: pointer; }
+.ExtCollect-row + .ExtCollect-row, .ExtCollect-check + .ExtCollect-check { border-top: 1px solid var(--control-bg); }
+.ExtCollect-row > .Button:first-child {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 12px 6px;
+  color: var(--text-color);
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  text-align: left;
+}
+.ExtCollect-row > .Button:hover { background: var(--control-bg); }
+.ExtCollect-row strong { color: var(--link-color); flex-shrink: 0; }
+.ExtCollect-check small { color: var(--muted-color); }
+@media (max-width: 767px) {
+  .ExtDesk-filters .FormControl { width: 100%; }
+  .ExtDesk-filters .ExtDesk-tabs { width: 100%; gap: 0; }
+  .ExtDesk-filters .ExtDesk-tabs > button.Button { flex: 1 1 auto; padding-inline: 3px; font-size: 13px; }
+  .ExtDesk-filters .ExtDesk-tabs:has(.ExtDesk-count) {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .ExtDesk-filters .ExtDesk-tabs:has(.ExtDesk-count) > button.Button {
+    display: grid;
+    grid-template-rows: 1.35em 1.35em;
+    align-items: center;
+    padding-block: 5px;
+  }
+  .ExtDesk-filters .ExtDesk-count { margin: 0; }
+  .ExtDesk .ExtDesk-manuscript { align-items: center; }
+  .ExtDesk .ExtDesk-manuscript > :first-child { flex: 1 1 100%; padding-block: 5px; }
+  .ExtDesk-publication .ExtBook-actions h2 { flex-basis: 100%; }
+  .ExtCollect .Button { min-height: 42px; }
+  .ExtCollect-row { gap: 4px; }
+  .ExtCollect-options { margin: 4px 0; }
+  .ExtCollect-options .Button { white-space: normal; }
+  .ExtBook .ExtDesk-inset { padding: 12px; }
+  .ExtDesk-editor .ExtDesk-stack .ExtBook-actions > .Button { flex: 1 1 auto; }
+  .ExtDesk-editor .ExtDesk-numbering { gap: 2px; }
+  .ExtDesk-choice .ExtBook-actions > small { flex-basis: 100%; }
+  .ExtDesk-choice .ExtBook-actions > .Button { flex: 0 1 auto; max-width: 100%; }
+  .ExtDesk-stack .Button { white-space: normal; min-height: 40px; }
+}

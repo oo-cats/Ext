@@ -39,7 +39,7 @@ final class ActivityCount
         return $time;
     }
 
-    /** @param callable(array, array): array $readCounts */
+    /** Counts can carry a proof or an explicit unavailable state from the source module. */
     public static function evaluate(ConditionBatch $batch, string $unit, callable $readCounts): array
     {
         [$from, $until] = self::window($batch);
@@ -60,9 +60,15 @@ final class ActivityCount
                 : $readCounts($subjects, ['from' => $from === '' ? null : self::sqlTime($from),
                     'until' => $until === null ? null : self::sqlTime($until), 'asOf' => self::sqlTime($batch->asOf)]);
             foreach ($subjects as $subject) {
-                $count = (int) ($counts[$subject] ?? 0);
+                $row = $counts[$subject] ?? 0;
+                if (is_array($row) && $row['state'] === 'unknown') {
+                    $results[$subject] = ['state' => 'unknown', 'reasonCode' => $row['reason']];
+                    continue;
+                }
+                $count = (int) (is_array($row) ? $row['value'] : $row);
                 $results[$subject] = ['state' => $count >= $minimum ? 'met' : 'unmet',
-                    'progress' => ['current' => (string) $count, 'target' => (string) $minimum, 'unit' => $unit]];
+                    'progress' => ['current' => (string) $count, 'target' => (string) $minimum, 'unit' => $unit],
+                    ...($batch->formal && isset($row['proof']) ? ['evidence' => $row['proof']] : [])];
             }
         }
 
@@ -101,10 +107,11 @@ final class ActivityCount
             ->groupBy($subjectColumn)->pluck('amount', $subjectColumn)->all();
     }
 
-    private static function window(ConditionBatch $batch): array
+    public static function window(ConditionBatch $batch): array
     {
         $until = $batch->window['until'];
-        if ($batch->params['timeScope'] === 'dates') {
+        $scope = $batch->params['timeScope'] ?? 'period';
+        if ($scope === 'dates') {
             $zone = new DateTimeZone($batch->timeZone);
             $from = new DateTimeImmutable($batch->params['fromDate'], $zone);
             // Advance the calendar date before interpreting its midnight in the definition's time zone.
@@ -114,7 +121,7 @@ final class ActivityCount
             return [TaskPeriod::utc($from), $until === null ? $end : min($until, $end)];
         }
 
-        return [$batch->params['timeScope'] === 'period' ? $batch->window['from'] : null, $until];
+        return [$scope === 'period' ? $batch->window['from'] : null, $until];
     }
 
     private static function date(mixed $value, string $field): string

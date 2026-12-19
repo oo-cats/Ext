@@ -1,0 +1,128 @@
+/* Site colours belong to the forum. Previews can choose their own scheme. */
+body.ExtSummer, .ExtProfile-preview[data-theme] {
+  --ext-panel: #fff;
+  --ext-bg: #f0f5fb;
+  --ext-soft: #f2f6fb;
+  --ext-ink: #1e2b40;
+  --ext-muted: #5c6d84;
+  --ext-link: #2668af;
+  --ext-accent: #cd2a5d;
+  --ext-wash: #ffedf4;
+  --ext-line: #e6edf5;
+  --ext-shadow: 0 6px 24px #2847760a, 0 2px 5px #2d4e8605;
+}
+html[data-theme^=dark] body.ExtSummer, .ExtProfile-preview[data-theme^=dark] {
+  --ext-panel: #202d42;
+  --ext-bg: #141e30;
+  --ext-soft: #2c3e57;
+  --ext-ink: #eff5ff;
+  --ext-muted: #b6c5da;
+  --ext-link: #97cffe;
+  --ext-accent: #ff8fb0;
+  --ext-wash: #4a3046;
+  --ext-line: #354863;
+  --ext-shadow: 0 4px 20px #0b122530;
+}
+body.ExtSummer {
+  --ext-radius: 16px;
+  --ext-gutter: 16px;
+  /* The original pictures also back existing profile cover and background choices. */
+  --ext-coast: url("./extensions/local-ext/summer/coast.webp");
+  --ext-stars: url("./extensions/local-ext/summer/stars.webp");
+  --ext-landscape: url("./extensions/local-ext/summer/sea.webp");
+  --ext-wall: var(--ext-landscape);
+}
+html[data-theme^=dark] body.ExtSummer { --ext-landscape: var(--ext-stars); }
+body.ExtSummer-plain { --ext-wall: none; }
+html[data-theme$="-hc"] body.ExtSummer {
+  --ext-panel: var(--body-bg);
+  --ext-bg: var(--body-bg);
+  --ext-ink: var(--text-color);
+  --ext-muted: var(--text-color);
+  --ext-link: var(--link-color);
+  --ext-accent: var(--link-color);
+  --ext-wash: var(--control-bg);
+  --ext-line: var(--muted-color);
+  --ext-soft: var(--control-bg);
+  --ext-wall: none;
+  --ext-shadow: 0 0 0 1px var(--ext-line);
+}
+@media (max-width: 767px) {
+  body.ExtSummer { --ext-radius: 12px; --ext-gutter: 11px; }
+}
+
+.ExtSummer-panel() {
+  background-color: var(--ext-panel);
+  border-radius: var(--ext-radius);
+  box-shadow: var(--ext-shadow);
+}
+
+/* Map variables at the actual mount points. The canvas inherits the native
+   palette from Page-hero, and custom posts keep their own Post-container. */
+html:not([data-theme$="-hc"]) body.ExtSummer {
+  :where(#header, .App-navigation, #alerts, #composer, #ext-music, .ExtPosts-tocMobile),
+  :where(#modal .Modal:not(:has(.ExtStyle-productStudio, .ExtStyle-studio))),
+  :where(#content > .ExtPage, #content > .ExtEditions, .NotificationsPage),
+  :where(.IndexPage-nav, .DiscussionPage-nav, .DiscussionListPane, .ExtWiki-selection),
+  :where(.IndexPage, .PostsPage, .TagsPage) > .Page-main > .Page-container > .Page-content,
+  .DiscussionPage .Post:not(.ExtStyle-themeBoundary, [data-ext-post-theme]) > .Post-container:not([data-ext-style-root]),
+  .ExtProfileTheme:not([data-palette="custom"]),
+  :where(.ExtProfile-editorTop, .ExtProfile-inspector, .ExtProfile-previewTools) {
+    --body-bg: var(--ext-panel);
+    --body-bg-light: var(--ext-panel);
+    --body-bg-shaded: var(--ext-soft);
+    --body-bg-faded: color-mix(in srgb, var(--ext-panel) 94%, transparent);
+    --border-radius: 9px;
+    --primary-color: #da2c63;
+    --button-bg: var(--ext-soft);
+    --button-color: var(--ext-muted);
+    --button-bg-hover: var(--ext-line);
+    --button-bg-active: var(--ext-line);
+    --button-bg-disabled: var(--ext-soft);
+    --button-primary-bg: var(--primary-color);
+    --button-primary-bg-hover: #c22256;
+    --button-primary-bg-active: #b51e50;
+    --button-primary-bg-disabled: var(--primary-color);
+    --button-primary-color: #fff;
+    --control-bg: var(--ext-soft);
+    --control-bg-light: var(--ext-soft);
+    --control-bg-shaded: var(--ext-line);
+    --control-body-bg-mix: var(--ext-soft);
+    --control-color: var(--ext-muted);
+    --link-color: var(--ext-link);
+    --heading-color: var(--ext-ink);
+    --text-color: var(--ext-ink);
+    --muted-color: var(--ext-muted);
+    --muted-more-color: var(--ext-muted);
+    --discussion-list-item-bg-hover: var(--ext-soft);
+    --discussion-title-color: var(--ext-ink);
+    color: var(--ext-ink);
+  }
+
+  .ExtProfileTheme:not([data-palette="custom"], [data-palette="forum"]) {
+    --ext-accent: var(--ext-profile-accent);
+    --ext-wash: color-mix(in srgb, var(--ext-accent) 10%, var(--ext-panel));
+    --link-color: var(--ext-accent);
+    --button-primary-bg: var(--ext-accent);
+    --button-primary-bg-hover: color-mix(in srgb, var(--ext-accent) 86%, var(--ext-ink));
+    --button-primary-bg-active: var(--button-primary-bg-hover);
+    --button-primary-bg-disabled: var(--ext-accent);
+    --button-primary-color: var(--ext-panel);
+  }
+  #header, .App-navigation {
+    --header-bg: var(--ext-panel);
+    --header-color: var(--ext-ink);
+    --header-control-bg: var(--ext-soft);
+    --header-control-color: var(--ext-muted);
+    --header-colored-color: var(--ext-ink);
+    --header-colored-control-color: var(--ext-muted);
+    --header-colored-control-bg: var(--ext-soft);
+    --header-colored-control-bg-shaded: var(--ext-line);
+    --header-colored-control-bg-fadedin: var(--ext-soft);
+  }
+  .ExtMusic {
+    --music-ink: var(--ext-accent);
+    --music-wash: var(--ext-wash);
+    --music-line: var(--ext-line);
+  }
+}

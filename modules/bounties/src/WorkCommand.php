@@ -23,8 +23,10 @@ final class WorkCommand extends AbstractCommand
     protected function fire(): int
     {
         $result = $this->bounties->work(max(1, min(200, (int) $this->input->getOption('limit'))));
+        $this->bounties->remind(max(1, min(200, (int) $this->input->getOption('limit'))));
         $this->output->writeln(sprintf('Refunded %d, failed %d', $result['refunded'], $result['failed']));
 
+        \Local\Ext\Common\Operations::finished('bounties');
         return 0;
     }
 }

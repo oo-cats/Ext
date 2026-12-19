@@ -11,16 +11,46 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
+use Local\Ext\Common\RestorableDraft;
+use Local\Ext\Common\RevisionHistory;
 use Local\Ext\Common\Tokens;
 
-final readonly class ShowcaseTemplates
+final readonly class ShowcaseTemplates implements RestorableDraft
 {
     private const TEMPLATES = 'ext_showcase_templates';
     private const RELEASES = 'ext_showcase_template_releases';
     private const SUMMARY = ['id', 'template_key', 'contract_version', 'draft_revision',
         'active_release_id', 'activated_at', 'activated_by', 'archived_at'];
 
-    public function __construct(private ConnectionInterface $db, private UrlGenerator $url, private Tokens $tokens) {}
+    public function __construct(private ConnectionInterface $db, private UrlGenerator $url, private Tokens $tokens,
+        private RevisionHistory $history) {}
+
+    public function restoreState(User $actor, string $subject, array $snapshot, bool $lock): array
+    {
+        $actor->assertAdmin();
+        $query = $this->db->table(self::TEMPLATES)->where('id', $subject);
+        $draft = ($lock ? $query->lockForUpdate() : $query)->first(['draft_revision', 'archived_at'])
+            ?? throw new ApiError('template_not_found', 404);
+        if ($draft->archived_at !== null) {
+            throw new ApiError('template_archived', 409);
+        }
+        if (($snapshot['releaseId'] ?? null) === null) {
+            throw new ApiError('revision_source_unavailable', 409);
+        }
+        return ['draftRevision' => (int) $draft->draft_revision];
+    }
+
+    public function restoreDraft(User $actor, string $subject, array $snapshot, array $expected): int
+    {
+        $row = $this->db->table(self::TEMPLATES)->where('id', $subject)->first(['template_key', 'contract_version']);
+        $release = $this->releases($subject)->where('id', $snapshot['releaseId'])->first(['definition', 'source'])
+            ?? throw new ApiError('template_release_not_found', 404);
+        $input = Input::decode($release->definition);
+        $input['contentFields'] = self::fieldsById($input['contentFields'] ?? []);
+        $input['source'] = $release->source;
+        $result = $this->save($row->template_key, (int) $row->contract_version, $subject, $expected['draftRevision'], $input);
+        return $result['draftRevision'];
+    }
 
     public static function options(array $template, array $saved = []): array
     {
@@ -316,9 +346,11 @@ final readonly class ShowcaseTemplates
 
     private function activate(int|string $template, ?string $release, User $actor): void
     {
+        $at = gmdate('Y-m-d H:i:s');
         $this->db->table(self::TEMPLATES)->where('id', $template)->update([
-            'active_release_id' => $release, 'activated_by' => $actor->id, 'activated_at' => gmdate('Y-m-d H:i:s'),
+            'active_release_id' => $release, 'activated_by' => $actor->id, 'activated_at' => $at,
         ]);
+        $this->history->publish('showcase.template', (string) $template, ['releaseId' => $release], (int) $actor->id, $at);
     }
 
     private function view(object $row): array

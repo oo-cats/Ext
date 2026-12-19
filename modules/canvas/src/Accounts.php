@@ -22,17 +22,19 @@ final readonly class Accounts
                 $layers = $this->boards->table('layers')->where('board_id', $boardId);
                 $authored = (clone $layers)->where('author_id', $user);
                 $likes = $this->boards->table('likes')->where('user_id', $user);
-                $affected = (clone $layers)->whereNotNull('active_revision')->whereIn('id', (clone $likes)->select('layer_id'))
+                $affected = (clone $layers)->whereIn('id', (clone $likes)->select('layer_id'))
                     ->pluck('author_id')->all();
-                $changed = (clone $authored)->whereNotNull('active_revision')->exists();
+                $changed = (clone $authored)->exists();
                 $likes->whereIn('layer_id', (clone $layers)->select('id'))->delete();
                 $authored->update(['author_id' => null]);
                 $periods = $this->boards->table('periods')->where('board_id', $boardId)->select('id');
                 $votes = $this->boards->table('danmaku_likes')->where('user_id', $user);
-                $current = $this->boards->table('danmaku')->where('period_id', $board->current_period_id);
-                $danmakuAuthors = (clone $current)->whereNotNull('author_id')->whereIn('seq',
-                    (clone $votes)->where('period_id', $board->current_period_id)->select('seq'))->distinct()->pluck('author_id')->all();
-                $changed = $changed || (clone $current)->where('author_id', $user)->exists();
+                $danmakuAuthors = $this->boards->table('danmaku as message')
+                    ->join('ext_canvas_danmaku_likes as vote', fn ($join) => $join->on('vote.period_id', '=', 'message.period_id')
+                        ->on('vote.seq', '=', 'message.seq'))
+                    ->where('vote.user_id', $user)->whereIn('message.period_id', $periods)
+                    ->whereNotNull('message.author_id')->distinct()->pluck('message.author_id')->all();
+                $changed = $changed || $this->boards->table('danmaku')->whereIn('period_id', $periods)->where('author_id', $user)->exists();
                 $votes->whereIn('period_id', $periods)->delete();
                 $this->boards->table('danmaku')->where('author_id', $user)->whereIn('period_id', $periods)->update(['author_id' => null]);
                 if ($seat = $this->boards->table('seats')->where('session_id', $board->session_id)->where('user_id', $user)->value('id')) {

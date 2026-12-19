@@ -1,0 +1,106 @@
+.ExtPosts-typographyMenu.ExtType-panel {
+  --ext-type-control: 36px;
+  --ext-type-line: var(--ext-line, var(--control-bg));
+  box-sizing: border-box;
+  width: 388px;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--ext-type-line);
+  border-radius: 16px;
+  box-shadow: 0 8px 28px rgba(26, 45, 85, .13), 0 2px 6px rgba(26, 45, 85, .06);
+}
+.ExtPosts-typographyMenu.ExtType-panel:popover-open {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.ExtType-panel > * { flex: none; min-width: 0; }
+.ExtType-fields, .ExtType-step { display: grid; align-items: center; gap: 8px; }
+.ExtType-fields { grid-template-columns: minmax(0, 1fr) minmax(118px, 0.95fr) var(--ext-type-control); }
+.ExtType-fields .Button, .ExtType-fields .FormControl, .ExtType-presets .Button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  width: 100%;
+  line-height: 20px;
+  height: var(--ext-type-control);
+  min-width: 0;
+  border-radius: 9px;
+}
+.ExtType-fields .Button.ExtType-apply { min-width: var(--ext-type-control); max-width: none; }
+.ExtType-fields .ExtType-family {
+  justify-content: space-between; gap: 6px; padding-inline: 12px;
+  background: var(--body-bg); border: 1px solid var(--ext-type-line); color: var(--text-color);
+}
+.ExtType-fields .ExtType-family:is(:hover,[aria-expanded=true]) { background: var(--control-bg); }
+.ExtType-fields .ExtType-family span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ExtType-family i, .ExtType-step i, .ExtType-list i { font-size: 11px; }
+.ExtType-step {
+  grid-template-columns: var(--ext-type-control) minmax(0, 1fr) var(--ext-type-control);
+  gap: 0; border-radius: 9px; background: var(--control-bg);
+}
+.ExtType-step .Button, .ExtType-step .FormControl {
+  background: transparent; border: none; text-align: center; font-variant-numeric: tabular-nums;
+}
+.ExtType-step .FormControl { appearance: textfield; color: var(--text-color); }
+.ExtType-step .FormControl:focus { box-shadow: inset 0 0 0 1px var(--primary-color); }
+.ExtType-step .Button:not(:disabled):hover { background: var(--button-bg-hover); }
+.ExtType-step input::-webkit-inner-spin-button, .ExtType-step input::-webkit-outer-spin-button { appearance: none; }
+.ExtType-list .FormControl { width: 100%; margin-bottom: 6px; }
+.ExtType-list > div, .ExtType-presets {
+  max-height: 144px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ExtType-list button {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  min-height: var(--ext-type-control); padding: 5px 12px;
+  background: transparent; color: inherit; border: none; cursor: pointer; width: 100%;
+  border-radius: 9px; text-align: left; overflow-wrap: anywhere;
+}
+.ExtType-list :is(button:hover, button:focus-visible, button[aria-pressed=true]) { background: var(--control-bg); }
+.ExtType-list .fa-check { color: var(--primary-color); }
+.ExtType-panel :is(.ExtType-list, .ExtType-presets) button[aria-pressed]:focus-visible { outline-offset: -2px; }
+.ExtType-list small { display: block; padding: 6px; text-align: center; color: var(--muted-color); }
+.ExtType-presets {
+  display: flex; flex-wrap: wrap; gap: 2px;
+  background: var(--control-bg); padding: 3px; border-radius: 10px;
+}
+.ExtType-presets .Button {
+  flex: 1 0 32px; width: auto; height: 30px; background: transparent;
+  font-variant-numeric: tabular-nums; border-radius: 7px;
+}
+.ExtType-presets .Button:first-child { flex-basis: 46px; }
+.ExtType-presets .Button:is(:hover,[aria-pressed=true]) {
+  color: var(--text-color); background: var(--body-bg); box-shadow: 0 1px 4px rgba(35, 55, 93, .12);
+}
+.ExtType-presets .Button[aria-pressed=true] { color: var(--primary-color); font-weight: 600; }
+.ExtType-preview {
+  display: grid; align-items: center; padding-block: 4px 12px;
+  border-bottom: 1px solid var(--ext-type-line);
+}
+.ExtType-preview > * { grid-area: ~"1 / 1"; min-width: 0; }
+.ExtType-preview .Button { justify-self: end; }
+.ExtType-sample { max-height: 100px; overflow: auto; line-height: 1.5; overflow-wrap: anywhere; text-align: center; }
+.ExtType-preview:has(.Button) .ExtType-sample { padding-inline: var(--ext-type-control); }
+.ExtType-panel [role=alert] { color: var(--error-color); }
+@media (max-width: 767px) {
+  .ExtType-fields .Button, .ExtType-fields .FormControl, .ExtType-list button, .ExtType-presets .Button {
+    font-size: 16px;
+    line-height: 22px;
+  }
+}
+@media (max-width: 519px) {
+  .ExtPosts-typographyMenu.ExtType-panel { --ext-type-control: 40px; padding: 10px; }
+  .ExtType-fields { gap: 6px; }
+  .ExtType-fields .ExtType-family { padding-inline: 9px; }
+  .ExtType-list > div { max-height: 160px; }
+  .ExtType-presets { max-height: 130px; }
+  .ExtType-presets .Button { height: 38px; }
+}
+@media (max-width: 365px) {
+  .ExtType-presets .Button, .ExtType-presets .Button:first-child { flex-basis: 18%; }
+}

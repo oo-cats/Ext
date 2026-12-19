@@ -12,11 +12,12 @@ use Local\Ext\Attachments\References;
 use Local\Ext\Common\Api;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
+use Local\Ext\Common\RevisionHistory;
 use Local\Ext\Lua\V2\Events;
 
 final readonly class Board
 {
-    public function __construct(public ConnectionInterface $db, public References $refs) {}
+    public function __construct(public ConnectionInterface $db, public References $refs, private RevisionHistory $history) {}
 
     public function table(string $name): Builder
     {
@@ -148,15 +149,20 @@ final readonly class Board
         return $digest;
     }
 
-    public function draftView(object $draft): array
+    public function draftReceipt(object $draft): array
     {
         return ['draftId' => $draft->id, 'layerId' => (string) $draft->layer_id, 'generation' => (int) $draft->generation,
             'periodId' => (string) $draft->period_id,
             'baseLayerRevision' => (string) $draft->base_revision, 'draftRevision' => (string) $draft->revision,
             'hasChanges' => $draft->digest !== $this->draftBaseDigest($draft),
             'mediaRevision' => (int) $draft->media_revision, 'savedOpSeq' => (int) $draft->saved_op_seq,
-            'savedAt' => Input::iso($draft->updated_at), 'contentDigest' => $draft->digest,
-            'content' => $this->readContent($draft->digest), 'media' => (object) $this->mediaMap($draft->id, false), 'sharedMedia' => (object) $this->mediaMap($draft->id)];
+            'savedAt' => Input::iso($draft->updated_at), 'contentDigest' => $draft->digest];
+    }
+
+    public function draftView(object $draft): array
+    {
+        return [...$this->draftReceipt($draft), 'content' => $this->readContent($draft->digest),
+            'media' => (object) $this->mediaMap($draft->id, false), 'sharedMedia' => (object) $this->mediaMap($draft->id)];
     }
 
     public function mediaMap(string $draft, bool $shared = true): array
@@ -347,6 +353,7 @@ final readonly class Board
             $update['session_id'] = null;
         }
         $this->table('boards')->where('id', $board->id)->update($update);
+        $this->history->publish('canvas.board', (string) $board->id, ['revision' => (int) $version], $actor?->id, $at);
         return $version;
     }
 
@@ -369,6 +376,9 @@ final readonly class Board
         $revision = (int) $layer->latest_revision + 1;
         $this->table('layer_revisions')->insert(['layer_id' => $layer->id, 'revision' => $revision,
             'actor_id' => $actor->id, 'digest' => $draft->digest, 'created_at' => self::now()]);
+        $this->history->publish('canvas.layer', (string) $layer->id, [
+            'revision' => $revision, 'baseRevision' => (int) $draft->base_revision,
+        ], (int) $actor->id);
         $this->refs->replace('canvas.layer_revision', $layer->id.':'.$revision, Kind::Image,
             Content::assets($content), (int) $actor->id);
         $this->table('layers')->where('id', $layer->id)->update(['latest_revision' => $revision, 'active_revision' => $revision,

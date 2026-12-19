@@ -33,7 +33,7 @@ final class LibraryApi extends Api
             Input::fields($query, ['kind', 'state', 'folderId', 'q', 'limit', 'cursor']);
             $owner = (int) $actor->id;
             $kind = Input::option($query['kind'] ?? 'image', 'kind', ['all', 'image', 'audio', 'document']);
-            $state = Input::option($query['state'] ?? 'active', 'state', ['active', 'trash']);
+            $state = Input::option($query['state'] ?? 'active', 'state', ['active', 'library', 'trash']);
             $files = $this->files->owned($owner, Kind::tryFrom($kind))
                 ->join('ext_attachment_entries as entry', 'entry.attachment_id', '=', 'ext_attachments.id')
                 ->where('entry.user_id', $owner)
@@ -54,10 +54,16 @@ final class LibraryApi extends Api
                 $files->whereNotNull('trashed_at');
             } else {
                 $files->whereNull('trashed_at');
+                if ($state === 'active') {
+                    $files->whereNull('restricted_at');
+                }
             }
             [$rows, $next] = $this->tokens->page($files, $query, "attachments:$owner:$kind:$state",
                 descending: true, column: 'ext_attachments.id', time: $state === 'trash' ? 'trashed_at' : 'uploaded_at');
-            $inUse = $state === 'active' ? array_fill_keys($this->references->inUse($rows->pluck('id')->all()), true) : [];
+            if ($state === 'active') {
+                return $this->response($rows->map(fn ($row) => $this->view($row))->all(), meta: ['nextCursor' => $next]);
+            }
+            $inUse = $state !== 'trash' ? array_fill_keys($this->references->inUse($rows->pluck('id')->all()), true) : [];
 
             return $this->response($rows->map(fn ($row) => $this->view($row, isset($inUse[$row->id])))->all(),
                 meta: ['nextCursor' => $next, 'quota' => $this->quota->read($owner)]);
@@ -89,16 +95,23 @@ final class LibraryApi extends Api
         }, 3);
     }
 
-    private function view(object $row, bool $inUse): array
+    private function view(object $row, ?bool $inUse = null): array
     {
         $kind = Kind::from($row->kind);
-
-        return [
+        $url = $row->trashed_at === null && $row->restricted_at === null
+            ? $this->url->to('api')->path('ext/attachments/'.$kind->segment().'/'.$row->id) : null;
+        $file = [
             'id' => $row->id, 'kind' => $kind->value, 'filename' => $row->filename, 'mime' => $row->mime, 'bytes' => (int) $row->bytes,
             'name' => $row->name, 'folderId' => (string) $row->folder_id,
+            'url' => $url,
+            'thumbnailUrl' => $kind === Kind::Image && $url !== null ? $url.'/thumbnail' : null,
+        ];
+        if ($inUse === null) return $file;
+
+        return $file + [
             'uploadedAt' => $row->uploaded_at === '1970-01-01 00:00:00' ? null : Input::iso($row->uploaded_at),
-            'trashedAt' => $row->trashed_at === null ? null : Input::iso($row->trashed_at), 'inUse' => $inUse,
-            'url' => $row->trashed_at === null ? $this->url->to('api')->path('ext/attachments/'.$kind->segment().'/'.$row->id) : null,
+            'trashedAt' => $row->trashed_at === null ? null : Input::iso($row->trashed_at),
+            'inUse' => $inUse, 'restricted' => $row->restricted_at !== null,
         ];
     }
 }

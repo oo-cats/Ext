@@ -225,11 +225,13 @@ function ink(socket, msg, raw) {
   const draft = board.drafts.get(grant.leaseId);
   check(socket.streams.includes('ink') && draft?.leaseRevision === grant.leaseRevision, 'lease_expired');
   if (msg.type === 'checkpoint.request') {
-    check(!draft.active && msg.draftRevision === draft.draftRevision && msg.throughOpSeq === draft.seq, 'checkpoint_conflict');
+    check(typeof msg.requestId === 'string' && /^[a-f0-9-]{36}$/.test(msg.requestId), 'invalid_frame');
+    check(!draft.active && msg.throughOpSeq === draft.seq, 'checkpoint_conflict');
+    check(msg.draftRevision === draft.draftRevision && msg.mediaRevision === draft.mediaRevision, 'checkpoint_stale');
     const expiry = Math.floor(Date.now() / 1000) + 60;
     const stamp = JSON.stringify([board.id, board.generation, draft.draftId, grant.leaseId, grant.leaseRevision, draft.draftRevision,
       draft.seq, draft.mediaRevision, digest(draft.content), expiry]);
-    wire(socket, { type: 'checkpoint.ready', throughOpSeq: draft.seq, syncReceipt: expiry + '.' +
+    wire(socket, { type: 'checkpoint.ready', requestId: msg.requestId, throughOpSeq: draft.seq, syncReceipt: expiry + '.' +
       createHmac('sha256', checkpointKey).update(stamp).digest('hex') });
     return;
   }
@@ -277,21 +279,36 @@ wss.on('connection', socket => {
     }
   });
   socket.on('message', async (message, binary) => {
+    let requestId;
     try {
       check(!binary, 'invalid_frame');
       const raw = message.toString();
       const msg = JSON.parse(raw);
+      if (typeof msg?.requestId === 'string' && msg.requestId.length === 36) {
+        requestId = msg.requestId;
+      }
       if (!socket.readySent) {
         await hello(socket, msg);
         return;
       }
       check(msg?.v === 1 && socket.board.freshUntil > Date.now(), 'control_unavailable');
       if (msg.type === 'room.refresh') {
-        if (Date.now() - (socket.lastRefresh ?? 0) > 300) {
+        if (requestId && !socket.refreshPending) {
+          socket.refreshPending = true;
+          try {
+            const delay = (socket.lastRefresh ?? 0) + 300 - Date.now();
+            if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+            if (socket.board.control) await socket.board.control;
+            socket.lastRefresh = Date.now();
+            await refresh(socket.board);
+          } finally {
+            socket.refreshPending = false;
+          }
+        } else if (Date.now() - (socket.lastRefresh ?? 0) > 300) {
           socket.lastRefresh = Date.now();
           await refresh(socket.board);
         }
-        wire(socket, { type: 'room.refresh.done' });
+        wire(socket, { type: 'room.refresh.done', requestId });
       } else if (msg.type === 'danmaku.send') {
         wire(socket, { type: 'error', code: 'danmaku_http_required' });
       } else {
@@ -303,7 +320,7 @@ wss.on('connection', socket => {
         const where = error.stack?.match(/(?:realtime|protocol)\.cjs:\d+:\d+/)?.[0] ?? 'engine';
         process.stderr.write('Canvas fixture '+error.name+' at '+where+'\n');
       }
-      wire(socket, { type: 'error', code });
+      wire(socket, { type: 'error', code, requestId });
       if (!socket.readySent || ['sync_required', 'control_unavailable', 'lease_expired', 'stroke_budget'].includes(code)) socket.close(1008, code);
     }
   });

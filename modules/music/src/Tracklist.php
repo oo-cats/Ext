@@ -70,6 +70,28 @@ final class Tracklist
         return $document->saveXML($document->documentElement);
     }
 
+    /** Replace only the playlist declaration; keep all prose, inline references and examples. */
+    public static function forPrint(string $xml, array $labels): string
+    {
+        $document = self::document($xml);
+        $markers = self::markers($document);
+        $list = count($markers) === 1 ? self::nextList($markers[0]) : null;
+        if ($list === null) {
+            return $xml;
+        }
+
+        $printed = $list->cloneNode(false);
+        foreach ($labels as $label) {
+            $item = $document->createElement('LI');
+            $item->appendChild($document->createTextNode($label));
+            $printed->appendChild($item);
+        }
+        $list->parentNode->replaceChild($printed, $list);
+        $markers[0]->parentNode->removeChild($markers[0]);
+
+        return $document->saveXML($document->documentElement);
+    }
+
     private static function document(string $xml): DOMDocument
     {
         // Input is s9e XML from the native Post formatter. Plain text posts can start with <t>.

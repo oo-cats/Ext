@@ -32,6 +32,7 @@ final class WorkCommand extends AbstractCommand
         }
         $rebuild = $this->input->getOption('rebuild');
         $watch = $this->input->getOption('watch');
+        $lastUpdate = 0;
         do {
             $failed = false;
             foreach ($this->boards->table('boards')->pluck('id') as $boardId) {
@@ -59,7 +60,12 @@ final class WorkCommand extends AbstractCommand
                 }
             }
             $this->boards->table('tickets')->where('expires_at', '<=', Board::now())->delete();
+            $this->boards->table('restrictions')->where('expires_at', '<=', Board::now())->delete();
             $this->boards->table('receipts')->where('created_at', '<', Board::now(-86400))->delete();
+            if (!$failed && time() - $lastUpdate >= 60) {
+                \Local\Ext\Common\Operations::finished('canvas');
+                $lastUpdate = time();
+            }
             if ($watch) {
                 sleep($failed ? 10 : 1);
             }

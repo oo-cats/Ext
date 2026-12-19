@@ -9,13 +9,24 @@
   const musicTracklist = /^[ \t]{0,3}\{\{music\.tracklist\}\}$/;
   const optionTag = /^([a-z][a-z0-9_-]{1,23})(?:=([\p{L}\p{N}_.+-]*))?$/iu;
   const backtick = '\x60';
+  // Positive values count the opening backticks. A comment is another
+  // multiline literal, ended by --> instead of a matching run.
+  const comment = -1;
   const closingSymbols = { '[': ']', '(': ')', '{': '}' };
   const normal = { fence: '', ticks: 0, quote: 0, indent: 0 };
   const sameState = (a, b) => a.fence === b.fence && a.ticks === b.ticks && a.quote === b.quote && a.indent === b.indent;
 
   function ticksAfter(line, ticks, bracket) {
     for (let i = 0; i < line.length; i++) {
-      if (!ticks && line[i] === '\\') {
+      if (ticks === comment) {
+        const end = line.indexOf('-->', i);
+        if (end < 0) return comment;
+        ticks = 0;
+        i = end + 2;
+      } else if (!ticks && line[i] === '<' && line.startsWith('<!--', i)) {
+        ticks = comment;
+        i += 3;
+      } else if (!ticks && line[i] === '\\') {
         i++;
       } else if (line[i] === backtick) {
         let end = i + 1;
@@ -32,6 +43,9 @@
   }
 
   function markdownLine(line, state) {
+    if (state.ticks === comment) {
+      return { code: false, ticks: comment, after: { ...normal, ticks: ticksAfter(line, comment) } };
+    }
     const quoted = /^(?: {0,3}>[ \t]?)+/.exec(line)?.[0] ?? '';
     const quote = quoted.match(/>/g)?.length ?? 0;
     const content = line.slice(quoted.length);
@@ -83,12 +97,12 @@
 
   function escaped(text, index) {
     let start = index;
-    while (start > 0 && text[start - 1] === '\\') start--;
+    while (start > 0 && text.charAt(start - 1) === '\\') start--;
     return (index - start) % 2 !== 0;
   }
 
   function imageLabel(text, opening) {
-    return text[opening - 1] === '!' && !escaped(text, opening - 1);
+    return text.charAt(opening - 1) === '!' && !escaped(text, opening - 1);
   }
 
   function readOptionTag(text, start, caret, limit) {
@@ -168,13 +182,57 @@
     return -1;
   }
 
+  // Read bounded slices from CodeMirror's persistent Text. The parser also works on
+  // immutable strings for offline document transforms and server-returned snippets.
+  class DocumentSource {
+    constructor(doc) {
+      this.doc = doc;
+      this.length = doc.length;
+    }
+    slice(from = 0, to = this.length) {
+      if (from < 0) from = Math.max(0, this.length + from);
+      if (to < 0) to = this.length + to;
+      return from < to && from < this.length ? this.doc.sliceString(from, Math.min(this.length, to)) : '';
+    }
+    charAt(i) { return i < 0 ? '' : this.slice(i, i + 1); }
+    startsWith(prefix) { return this.slice(0, prefix.length) === prefix; }
+    indexOf(char, from = 0) {
+      if (char !== '\n') throw new Error('Expected a line break');
+      const to = this.doc.lineAt(from).to;
+      return to === this.length ? -1 : to;
+    }
+    lastIndexOf(char, at) {
+      if (char !== '\n') throw new Error('Expected a line break');
+      return this.doc.lineAt(Math.min(this.length, Math.max(0, at + 1))).from - 1;
+    }
+  }
+
+  class DocumentLine {
+    constructor(owner, index, state) {
+      this.owner = owner;
+      this.index = index;
+      this.state = state;
+    }
+    get start() { return this.owner.value.doc.line(this.index + 1).from; }
+  }
+
   class CompletionParser {
     constructor() {
       this.value = '';
       this.lines = [{ start: 0, state: normal }];
+      this.mediaLines = new Set();
+      this.bodyStart = 0;
+    }
+
+    // Only a change of document kind or edits touching the preamble invalidate the boundary.
+    setPreamble(locate) {
+      if (this.locatePreamble === locate) return;
+      this.locatePreamble = locate;
+      if (this.value.doc) this.updateDocument(this.value.doc, null, true);
     }
 
     lineAt(offset) {
+      if (this.value.doc) return this.value.doc.lineAt(offset).number - 1;
       let first = 0;
       let last = this.lines.length;
       while (first + 1 < last) {
@@ -187,6 +245,53 @@
 
     lineEnd(line) {
       return (this.lines[line + 1]?.start ?? this.value.length + 1) - 1;
+    }
+
+    // The change set already knows both boundaries. Never diff or copy the manuscript.
+    updateDocument(doc, changes, reset = false) {
+      if (!reset && this.value.doc === doc) return;
+      let first = 0, last = doc.lines - 1;
+      const previous = this.value.doc;
+      if (previous && changes) {
+        first = doc.lines;
+        changes.iterChangedRanges((_a, _b, from, to) => {
+          first = Math.min(first, doc.lineAt(from).number - 1);
+          last = doc.lineAt(to).number - 1;
+        });
+        if (first === doc.lines) return;
+      }
+      const old = this.lines;
+      const delta = doc.lines - old.length;
+      const rebuilt = [];
+      let resume = old.length;
+      this.value = new DocumentSource(doc);
+      if (this.locatePreamble || this.bodyStart) {
+        const previousBoundary = this.bodyStart;
+        if (first > 0 && doc.line(first + 1).from >= previousBoundary) {
+          this.value.bodyOffset = previousBoundary;
+        }
+        this.bodyStart = this.locatePreamble?.(this.value) ?? 0;
+        // A new delimiter may turn any subsequent line into body or metadata.
+        if (this.bodyStart !== previousBoundary) last = doc.lines - 1;
+      }
+      let state = first ? old[first]?.state ?? normal : normal;
+      for (let i = first; i < doc.lines; i++) {
+        if (i > last && old[i - delta] && sameState(state, old[i - delta].state)) {
+          resume = i - delta;
+          break;
+        }
+        const record = new DocumentLine(this, i, state);
+        rebuilt.push(record);
+        if (this.positionLines) this.indexPosition(record, this.value);
+        if (i + 1 < doc.lines) state = this.bodyStart && record.start < this.bodyStart
+          ? normal : markdownLine(doc.line(i + 1).text, state).after;
+      }
+      if (this.positionLines) {
+        for (let i = first; i < resume; i++) if (this.positionLines.delete(old[i])) this.positionOrder = null;
+      }
+      if (delta) for (let i = resume; i < old.length; i++) old[i].index += delta;
+      if (rebuilt.length > 512) this.lines = old.slice(0, first).concat(rebuilt, old.slice(resume));
+      else old.splice(first, resume - first, ...rebuilt);
     }
 
     update(value, hint) {
@@ -212,6 +317,22 @@
         state = markdownLine(value.slice(start, newline), state).after;
         start = newline + 1;
       }
+      if (this.mediaLines.size) {
+        for (let i = first; i < resume; i++) this.mediaLines.delete(this.lines[i]);
+      }
+      for (const line of rebuilt) {
+        if (line.state.fence) continue;
+        const end = value.indexOf('\n', line.start);
+        if (/(?:\]\(attachment:|\[\[music:track:)[a-f0-9]{32}/.test(value.slice(line.start, end < 0 ? undefined : end))) {
+          this.mediaLines.add(line);
+        }
+      }
+      if (this.positionLines) {
+        for (let i = first; i < resume; i++) {
+          if (this.positionLines.delete(this.lines[i])) this.positionOrder = null;
+        }
+        for (const line of rebuilt) this.indexPosition(line, value);
+      }
       if (delta) for (let i = resume; i < this.lines.length; i++) this.lines[i].start += delta;
       // Keep large multi-line pastes within the engine's argument limit.
       if (rebuilt.length > 512) {
@@ -223,6 +344,22 @@
       return { start: from, previousEnd: next - delta, delta };
     }
 
+    indexPosition(line, value) {
+      if (!line.state.fence && line.state.ticks !== comment && /^ {0,3}(?:#{1,6}[ \t]|:::)/.test(value.slice(line.start, line.start + 10))) {
+        this.positionLines.add(line);
+        this.positionOrder = null;
+      }
+    }
+
+    // Keep references to incremental line records, so ordinary edits only shift offsets.
+    positions() {
+      if (!this.positionLines) {
+        this.positionLines = new Set();
+        for (const line of this.lines) this.indexPosition(line, this.value);
+      }
+      return this.positionOrder ??= [...this.positionLines].sort((a, b) => a.start - b.start);
+    }
+
     inlineBefore(caret) {
       const line = this.lineAt(caret);
       const { start, state } = this.lines[line];
@@ -231,15 +368,54 @@
       return context.code ? null : { text: this.value.slice(start, caret), ticks: context.ticks ?? 0 };
     }
 
+    placeBlock(block, match) {
+      const { value, lines } = this;
+      const line = this.lineAt(match.start);
+      const lineText = index => lines[index] ? value.slice(lines[index].start, this.lineEnd(index)) : '';
+      const start = lines[line].start;
+      const end = this.lineEnd(line);
+      const emptyLine = !value.slice(start, match.start).trim() && !value.slice(match.end, end).trim();
+      const before = !!lineText(line - 1).trim();
+      const after = !!lineText(line + 1).trim();
+
+      if (emptyLine && !(before && after)) {
+        return { start, end, text: (before ? '\n' : '') + block + (after ? '\n' : '') };
+      }
+
+      let last = line;
+      // Preserve the rest of this paragraph; a following fence belongs to a different block.
+      const startsBlock = /^ {0,3}(?:#{1,6}(?:\s|$)|>|(?:[-+*]|\d+[.)])\s|:::|~~~|\x60{3}|\{\{|\[toc\*?\]|(?:[-*_][ \t]*){3,}$)/i;
+      while (lineText(last + 1).trim() && !lines[last + 2]?.state.fence && !startsBlock.test(lineText(last + 1))) last++;
+      const blockEnd = this.lineEnd(last);
+      const remaining = value.slice(emptyLine ? lines[line + 1].start : match.end, blockEnd);
+      return {
+        start: emptyLine ? start : match.start,
+        end: blockEnd,
+        text: remaining + '\n\n' + block + (lineText(last + 1).trim() ? '\n' : ''),
+      };
+    }
+
     canStartReference(caret) {
-      if (this.value[caret - 1] === '[' || escaped(this.value, caret) || imageLabel(this.value, caret)) return false;
+      if (this.value.charAt(caret - 1) === '[' || escaped(this.value, caret) || imageLabel(this.value, caret)) return false;
       const inline = this.inlineBefore(caret);
       return inline !== null && ticksAfter(inline.text, inline.ticks) === 0;
     }
 
+    // A bulk lookup should walk a dense line once, not rescan the prefix
+    // for every bracket. Use the same escape, code and comment rules.
+    visitReferences(line, text, visit) {
+      const context = markdownLine(text, line.state);
+      if (context.code) return;
+      ticksAfter(text, context.ticks ?? 0, (char, offset) => {
+        if (char === '[' && text[offset + 1] === '[' && text[offset - 1] !== '[' && !imageLabel(text, offset)) {
+          visit(offset);
+        }
+      });
+    }
+
     closingFor(open, caret) {
       const close = closingSymbols[open];
-      if (open?.length !== 1 || !close || this.value[caret] === close) return null;
+      if (open?.length !== 1 || !close || this.value.charAt(caret) === close) return null;
       switch (open) {
         case '[': {
           if (!imageLabel(this.value, caret)) return null;
@@ -259,7 +435,7 @@
     }
 
     canOpenLink(caret) {
-      if (this.value[caret - 1] !== ']') return false;
+      if (this.value.charAt(caret - 1) !== ']') return false;
       const inline = this.inlineBefore(caret);
       if (!inline) return false;
       const { text, ticks } = inline;
@@ -274,8 +450,8 @@
 
     canOpenImageLayout(caret) {
       let end = caret;
-      while (isSpace(this.value[end - 1])) end--;
-      if (this.value[end - 1] !== ')') return false;
+      while (isSpace(this.value.charAt(end - 1))) end--;
+      if (this.value.charAt(end - 1) !== ')') return false;
       const inline = this.inlineBefore(end);
       if (!inline) return false;
       const { text, ticks } = inline;
@@ -307,14 +483,16 @@
     }
 
     braceOptionsTarget(caret) {
-      return this.musicTarget(caret) ?? (this.canOpenImageLayout(caret) ? 'image' : null);
+      let end = caret;
+      while (end && isSpace(this.value.charAt(end - 1))) end--;
+      return this.musicTarget(end) ?? (this.canOpenImageLayout(caret) ? 'image' : null);
     }
 
     matchesPair(opening, caret) {
-      const open = this.value[opening];
+      const open = this.value.charAt(opening);
       const close = closingSymbols[open];
-      if (!close || this.value[caret] !== close || this.lineAt(opening) !== this.lineAt(caret)) return false;
-      if (open !== '[') return findClosing(this.value, opening, caret + 1) === caret;
+      if (!close || this.value.charAt(caret) !== close || this.lineAt(opening) !== this.lineAt(caret)) return false;
+      if (open !== '[') return findClosing(this.value.slice(opening, caret + 1), 0, caret + 1 - opening) === caret - opening;
 
       const text = this.value.slice(opening, caret + 1);
       let matches = false;
@@ -331,6 +509,12 @@
       const limit = this.lineEnd(line);
       const near = Math.max(record.start, caret - maxMarker);
       const before = value.slice(near, caret);
+      if (near === record.start && caret === limit && before.length <= 40) {
+        const block = /^ {0,3}:::[ \t]*([\p{L}][\p{L}0-9_-]{0,31})?$/u.exec(before);
+        if (block && !record.state.ticks && !markdownLine(before, record.state).code) {
+          return { kind: 'document-block', start: near, end: caret, caret, head: block[1] ?? '' };
+        }
+      }
       const brace = before.lastIndexOf('{');
       if (brace >= 0 && before.length - brace <= imageOptionsLimit + 1 && before.indexOf('}', brace + 1) === -1) {
         const target = this.braceOptionsTarget(near + brace);
@@ -340,12 +524,12 @@
       const component = before.lastIndexOf('{{');
       const bracket = before.lastIndexOf('[');
       const option = bracket >= 0 && before.length - bracket <= maxOptionTag
-        && value[near + bracket - 1] !== '[' && !imageLabel(value, near + bracket) ? bracket : -1;
+        && value.charAt(near + bracket - 1) !== '[' && !imageLabel(value, near + bracket) ? bracket : -1;
       const open = Math.max(reference, component, option);
       if (open < 0) return null;
       const start = near + open;
       const kind = open === option ? 'option-tag' : open === reference ? 'reference' : 'component';
-      if (value[start - 1] === value[start] || escaped(value, start)) return null;
+      if (value.charAt(start - 1) === value.charAt(start) || escaped(value, start)) return null;
       const atOpening = value.slice(record.start, start);
       if (kind === 'component' && !/^ {0,3}$/.test(atOpening)) return null;
       const context = markdownLine(value.slice(record.start, limit), record.state);

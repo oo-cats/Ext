@@ -66,10 +66,7 @@ final readonly class EntryFields
             }
             $links = $this->db->table('ext_wiki_links')->where('source_post_id', $entry->first_post_id)->where('kind', 'manual');
             $stored = array_map('intval', (clone $links)->pluck('target_id')->all());
-            $added = array_diff($related, $stored);
-            if ($added !== [] && WikiPost::browsableDiscussions($actor)->whereIntegerInRaw('id', $added)->count() !== count($added)) {
-                throw new ValidationException(['related' => '有无法访问的关联条目。']);
-            }
+            $added = EntryRelations::additions($actor, $related, $stored);
             $removed = array_diff($stored, $related);
             $fields = ['summary' => trim($summary), 'aliases' => $aliases, 'tags' => array_column($tagItems, 'label')];
             $previous = $locked->ext_wiki_fields === null ? [] : json_decode($locked->ext_wiki_fields, true, 16, JSON_THROW_ON_ERROR);
@@ -122,7 +119,7 @@ final readonly class EntryFields
                     'user_id' => $actor->id,
                     'occurred_at' => $occurred,
                 ]);
-                $this->rechecks->notify('wiki', (string) $entry->id, (string) $actor->id, Input::iso($occurred));
+                $this->rechecks->notify('wiki', (string) $entry->id, (string) $actor->id, Input::iso($occurred), observe: true);
                 $this->lua->emit('wiki.fields.updated', $actor, (string) $actor->id, $scope, [
                     'discussion_id' => (string) $entry->id,
                     'contribution_id' => (string) $version,

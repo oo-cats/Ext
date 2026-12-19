@@ -28,7 +28,7 @@
   min-width: 0;
 }
 .ExtShop-search .ExtCommunity-field { width: 180px; min-width: 0; }
-.ExtShop-search .Button { flex: none; }
+.ExtShop-search .Button { flex: none; width: 44px; padding-inline: 0; }
 .ExtShop-group { display: grid; gap: 8px; min-width: 0; }
 .ExtShop-groupHeading {
   display: flex;
@@ -190,12 +190,12 @@
   .ExtShop-styleSummary { grid-area: summary; position: sticky; inset-block-start: calc(var(--header-height, 56px) + 12px); }
 }
 .ExtShop-orderFacts { display: grid; gap: 6px; margin: 0; }
-.ExtShop-orderFacts div { display: grid; grid-template-columns: minmax(80px, auto) minmax(0, 1fr); gap: 8px; }
+.ExtShop-orderFacts div { display: grid; grid-template-columns: minmax(0, 5.5em) minmax(0, 1fr); gap: 8px; }
 .ExtShop-orderFacts dt { color: var(--muted-color); font-weight: 400; }
 .ExtShop-orderFacts dd { margin: 0; }
 .ExtShop-status { font-size: .92em; color: var(--muted-color); }
 .ExtShop-pending { border-inline-start: 2px solid var(--primary-color); padding-inline-start: 12px; }
-.ExtShop-pendingEntry { display: flex; align-items: center; gap: 8px; }
+.ExtShop-pendingEntry { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .ExtShop-empty {
   margin: 0;
   padding: 16px;
@@ -204,17 +204,16 @@
 }
 .ExtShop-empty > p { margin: 0 0 8px; }
 .ExtShop-record {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  align-items: baseline;
   gap: 8px 16px;
   padding: 12px 0;
   overflow-wrap: anywhere;
 }
 .ExtShop-record + .ExtShop-record { border-top: 1px solid var(--control-bg); }
 .ExtShop-itemName { min-width: 0; }
-.ExtShop-record > .ExtShop-itemName { flex: 1 1 14rem; }
-.ExtShop-recordPayment { display: grid; min-width: 7em; }
+.ExtShop-recordPayment { display: grid; min-width: 0; text-align: end; font-variant-numeric: tabular-nums; }
 .ExtShop-list:empty, .ExtShop-grid:empty { display: none; }
 .ExtShop-backpack .ExtShop-list { display: grid; gap: 12px; }
 .ExtShop-backpack .ExtShop-list:empty { display: none; }
@@ -278,18 +277,20 @@
 .ExtShop-invitationRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
+  align-items: center;
   gap: 8px;
   max-inline-size: 23rem;
   min-width: 0;
 }
 .ExtShop-invitationCode {
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
   text-align: start;
   white-space: normal;
 }
-.ExtShop-invitationCode > i { flex: none; }
 .ExtShop-invitationValue {
   min-width: 0;
   padding: 0;
@@ -306,9 +307,18 @@
 .ExtShop-invitationRow > .Button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .ExtShop-invitationRow > .Button[aria-disabled=true] { opacity: .7; cursor: progress; }
 .ExtShop-invitationDates { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.ExtShop-share {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ExtShop-share .ExtShop-invitationManual { flex: 1 1 16rem; }
 .ExtShop-invitationManual { max-inline-size: 23rem; min-width: 0; }
 .ExtShop-orderRef { text-decoration: underline; text-underline-offset: .15em; }
-.ExtShop-checkout { text-align: start; }
+.ExtShop-checkout { min-width: 0; text-align: start; overflow-wrap: anywhere; }
 .ExtShop-checkout .ExtShop-options { margin: 0; padding: 0; border: 0; min-width: 0; }
 .ExtShop-payment { background: var(--control-bg); margin: 8px 0 12px; padding: 12px; border-radius: 8px; }
 .ExtShop-payment p { margin: 4px 0 0; }
@@ -325,7 +335,38 @@
   }
 }
 @media (max-width: 540px) {
-  .ExtShop-record > .ExtShop-itemName { flex-basis: 100%; }
+  .ExtShop-record { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .ExtShop-recordPayment { text-align: start; }
   .ExtShop-filters .ExtCommunity-field { flex: 1 1 120px; }
   .ExtShop-search { flex: 1 1 100%; }
+}
+
+.ExtShopOps { min-width: 0; overflow-wrap: anywhere; }
+.ExtShopOps h3 { margin: 8px 0; font-size: 17px; }
+.ExtShopOps .ExtOps-row { align-items: flex-end; }
+.ExtShopOps form .ExtCommunity-field { flex: 1 1 224px; min-width: 0; margin: 0; }
+.ExtShopOps .ExtShopOps-filters .ExtCommunity-field { flex: 1 1 128px; }
+.ExtShopOps .ExtShopOps-filters > label:has(input[type=date]) { flex-basis: 150px; }
+.ExtShopOps .ExtShopOps-filters input[type=date] { padding-inline: 8px; }
+@media (max-width: 650px) {
+  .ExtShopOps .ExtShopOps-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ExtShopOps-filters:has(input[type=date]) > label:has(select) { grid-column: span 2; }
+  .ExtShopOps-filters .FormControl { min-width: 0; width: 100%; padding-inline: 8px; }
+}
+@media (max-width: 435px) {
+  .ExtShopOps-filters > label:has(input[type=date]) { grid-column: span 2; }
+}
+.ExtShopOps .ExtOps-list .ExtOps-item > a { flex: 1 1 180px; min-width: 0; }
+.ExtShopOps .ExtOps-list .ExtOps-item strong { white-space: nowrap; }
+.ExtShopOps .ExtOps-actions { margin-top: 12px; }
+.ExtShopOps .ExtOps-actions:empty { display: none; }
+.ExtShop-detail details summary { cursor: pointer; }
+.ExtShop-detail details .ExtShop-actions { margin-top: 10px; align-items: end; }
+.ExtShop-detail details .ExtCommunity-field { flex: 1 1 210px; margin: 0; min-width: 0; }
+@media (max-width: 600px) {
+  .ExtShopOps .ExtOps-list .ExtOps-item > a { flex-basis: 100%; }
+  .ExtShopOps .ExtOps-list .ExtOps-item .ExtOps-muted { flex: 1; }
 }

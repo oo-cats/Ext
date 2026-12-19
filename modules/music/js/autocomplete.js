@@ -10,8 +10,8 @@
   };
 
   for (const [kind, label, menu] of [
-    ['track', '曲目', { label: '单曲', order: 20 }],
-    ['playlist', '歌单', { label: '歌单', order: 10 }],
+    ['track', '曲目', { label: '单曲', icon: 'fas fa-music', order: 20 }],
+    ['playlist', '歌单', { label: '歌单', icon: 'fas fa-list', order: 10 }],
   ]) {
     const prefix = 'music:' + kind + ':';
     const isPath = query => kind === 'track' && query.startsWith('/');

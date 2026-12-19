@@ -388,7 +388,7 @@
             m('section.ExtAdmin-panel.ExtCanvas-adminSection', [
               m('h3', '换版计划'),
               m('.ExtCanvas-adminFieldGrid', [
-                this.select('换版计划', this.schedule.mode, { manual: '手动', weekly: '每周一 00:00', monthly: '每月 1 日 00:00' },
+                this.select('周期', this.schedule.mode, { manual: '手动', weekly: '每周一 00:00', monthly: '每月 1 日 00:00' },
                   value => { this.schedule.mode = value; }),
                 this.schedule.mode !== 'manual' && m('label.Form-group', ['时区', m('input.FormControl', {
                   value: this.schedule.timezone, placeholder: 'Asia/Shanghai', oninput: e => { this.schedule.timezone = e.target.value; },

@@ -14,7 +14,10 @@
         ['play', 'now', '点击后立即播放'],
       ],
     };
-    registerOptions('reference', playback);
+    registerOptions('reference', {
+      ...playback,
+      available: (composer, mark, parser) => !window.ExtMusicTracklist?.isTrackRow(mark, composer, parser),
+    });
     registerOptions('tracklist', {
       ...playback,
       available: composer => Boolean(window.ExtDocumentTypes?.forComposer(composer)?.markers?.includes('music.tracklist')),

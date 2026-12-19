@@ -1,0 +1,24 @@
+.ExtTodo-collaboration {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.ExtTodo-collaboration > section {
+  border: 1px solid var(--control-bg);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.ExtTodo-proposals { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.ExtTodo-proposals .Button { padding-inline: 0; }
+.ExtTodo-count {
+  margin-inline-start: .45em;
+  padding: .05em .55em;
+  border-radius: 1em;
+  color: var(--control-color);
+  background: var(--control-bg);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 420px) {
+  .ExtTodo .ExtPage-tabs { gap: 0; }
+  .ExtTodo .ExtPage-tabs .Button { flex: 1; padding-inline: 5px; }
+}

@@ -7,17 +7,32 @@
     document: { label: '文档', path: 'documents', icon: 'fas fa-file-alt', accept: '.pdf,.txt,application/pdf,text/plain' },
   };
   const { register, registerInsertAction, request } = window.ExtEditorCompletion;
-  const { button, select } = window.ExtCommunity;
   const nameOf = file => file.name || file.filename || kinds[file.kind].label + '附件 ' + file.id.slice(0, 8);
   const fileReference = file => (file.kind === 'image' ? '!' : '') + '['
     + nameOf(file).replace(/[\\[\]<>*_~!]/g, '\\$&') + '](attachment:' + file.id + ')';
   const reference = file => file.kind === 'audio'
     ? window.ExtMusicReference('track', file.id, file.trackTitle ?? nameOf(file)) : fileReference(file);
+  const previewImages = new WeakSet();
+  document.addEventListener('ext:render-content', ({ detail: { root, preview } }) => {
+    if (!preview) return;
+    const prefix = app.forum.attribute('apiUrl') + '/ext/attachments/images/';
+    for (const img of root.querySelectorAll('img[src]')) {
+      if (!img.src.startsWith(prefix) || previewImages.has(img)) continue;
+      previewImages.add(img);
+      const fail = () => {
+        if (!img.isConnected || !img.src.startsWith(prefix)) return;
+        img.alt = '图片无法加载' + (img.alt ? ' · ' + img.alt : '');
+        img.title = '请检查图片是否存在以及访问权限。';
+      };
+      if (img.complete && !img.naturalWidth) fail();
+      else img.addEventListener('error', fail, { once: true });
+    }
+  });
+
   const templateNotice = '保存模板后，使用这份模板的新帖可引用所选附件。';
 
   async function suggestPath(path, kind, prefix, signal) {
-    const endpoint = kind === 'all' || kind === 'audio' ? '/music/attachment-paths' : '/attachments/paths';
-    const { data } = await request(endpoint, { method: 'POST', body: { path, kind }, signal });
+    const { data } = await request('/attachments/paths', { method: 'POST', body: { path, kind }, signal });
     return data.map(item => {
       const folder = item.type === 'folder';
       const marker = prefix === '/' ? '[[' : '[[' + prefix;
@@ -39,8 +54,8 @@
   }
 
   registerPathSource('/', 'all');
-  registerPathSource('image:', 'image', { label: '图片附件', order: 40 });
-  registerPathSource('file:', 'document', { label: '文档附件', order: 30 });
+  registerPathSource('image:', 'image', { label: '图片附件', icon: kinds.image.icon, order: 40 });
+  registerPathSource('file:', 'document', { label: '文档附件', icon: kinds.document.icon, order: 30 });
 
   function openAttachment({ composer, match, source, insert }, kind) {
     const wikiImage = window.ExtWikiImageField?.(match, composer, source);
@@ -51,131 +66,37 @@
     });
   }
 
-  window.ExtAttachmentEditor = { kinds, nameOf, fileReference, suggestPath, openAttachment, templateNotice };
+  function upload(file, kind, signal, folder = null) {
+    const data = new FormData();
+    data.append(kind, file);
+    return app.request({
+      url: app.forum.attribute('apiUrl') + '/ext/attachments/' + kinds[kind].path + (folder ? '?folderId=' + folder : ''),
+      method: 'POST', body: data, background: true, errorHandler() {},
+      config(xhr) {
+        if (signal) signal.addEventListener('abort', () => xhr.abort(), { once: true });
+        return xhr;
+      },
+    });
+  }
+
+  function uploadMessage(error) {
+    const detail = error.response?.errors?.[0];
+    if (detail?.code === 'attachment_quota_exceeded') {
+      const format = kinds[detail.meta?.kind];
+      return format ? format.label + '附件空间不足。' : '个人附件总空间不足。';
+    }
+    const status = Number(error.status ?? detail?.status);
+    if (status === 401 || status === 403) return '当前账号无法上传这种附件。';
+    if (status === 413) return '文件超过上传上限。';
+    if (status === 422 && detail?.detail) return detail.detail;
+    return '上传失败，请检查网络或文件格式后重试。';
+  }
+
+  window.ExtAttachmentEditor = { kinds, nameOf, fileReference, suggestPath, openAttachment, templateNotice, upload, uploadMessage };
   registerInsertAction('owned-attachment', {
-    label: '选择附件', detail: '我的附件或上传', order: 45,
+    label: '选择附件', detail: '我的附件或上传', icon: 'fas fa-paperclip', order: 45,
     available: composer => !!app.session.user && !!composer,
     open: context => openAttachment(context),
-  });
-
-  app.initializers.add('local-ext-attachment-picker', () => {
-    const Modal = flarum.reg.get('core', 'common/components/Modal');
-    class AttachmentPicker extends Modal {
-      oninit(vnode) {
-        super.oninit(vnode);
-        this.kind = this.attrs.kind ?? 'image';
-        this.files = [];
-        this.q = this.search = '';
-        this.load();
-      }
-
-      onremove(vnode) {
-        this.removed = true;
-        super.onremove(vnode);
-      }
-
-      title() { return '从我的附件选择'; }
-      className() { return 'ExtAttachmentPicker'; }
-
-      async load(cursor) {
-        if (this.loading || this.uploading) return;
-        this.loading = true;
-        this.loadError = false;
-        try {
-          const filters = new URLSearchParams({ kind: this.kind, state: 'active', limit: 12 });
-          if (this.search) filters.set('q', this.search);
-          if (cursor) filters.set('cursor', cursor);
-          const { data, meta } = await request('/attachments?' + filters);
-          this.files = cursor ? [...this.files, ...data] : data;
-          this.cursor = meta.nextCursor;
-        } catch {
-          this.loadError = true;
-          this.retryCursor = cursor;
-        } finally {
-          this.loading = false;
-          m.redraw();
-        }
-      }
-
-      choose(file) {
-        this.attrs.onpick(file);
-        this.hide();
-      }
-
-      async upload(event) {
-        const input = event.currentTarget;
-        const [file] = input.files;
-        input.value = '';
-        if (!file || this.uploading || this.loading) return;
-        const kind = this.kind;
-        const format = kinds[kind];
-        const data = new FormData();
-        data.append(kind, file);
-        this.uploading = true;
-        this.uploadError = '';
-        try {
-          const uploaded = await app.request({
-            url: app.forum.attribute('apiUrl') + '/ext/attachments/' + format.path,
-            method: 'POST', body: data, background: true, errorHandler() {},
-          });
-          if (!this.removed) this.choose({ ...uploaded, kind });
-        } catch (error) {
-          const detail = error.response?.errors?.[0];
-          this.uploadError = detail?.code === 'attachment_quota_exceeded'
-            ? (detail.meta?.kind ? format.label + '附件空间不足。' : '个人附件总空间不足。')
-            : '上传失败，请检查文件大小和格式。';
-        } finally {
-          this.uploading = false;
-          m.redraw();
-        }
-      }
-
-      content() {
-        const format = kinds[this.kind];
-        const busy = this.loading || this.uploading;
-        return m('.Modal-body', [
-          this.attrs.template ? m('p.ExtAttachmentPicker-note', templateNotice) : null,
-          m('.ExtAttachmentPicker-tools', [
-            this.attrs.kind ? null : select('附件类型', this.kind, Object.entries(kinds).map(([kind, { label }]) => [kind, label]), kind => {
-              if (busy || kind === this.kind) return;
-              this.kind = kind;
-              this.q = this.search = '';
-              this.files = [];
-              this.cursor = null;
-              this.load();
-            }),
-            m('form.ExtAttachmentPicker-search[role=search]', { onsubmit: event => {
-              event.preventDefault();
-              if (busy) return;
-              this.search = this.q.trim();
-              this.files = [];
-              this.cursor = null;
-              this.load();
-            } }, [
-              m('input.FormControl[type=search]', { value: this.q, maxlength: 255, 'aria-label': '搜索附件',
-                placeholder: '搜索' + format.label, oninput: event => { this.q = event.target.value; } }),
-              m('button.Button[type=submit]', { disabled: busy }, '搜索'),
-            ]),
-            button(this.uploading ? '正在上传…' : '上传并插入', () => this.fileInput?.click(), busy),
-            m('input[type=file]', { hidden: true, accept: format.accept,
-              oncreate: ({ dom }) => { this.fileInput = dom; }, onchange: event => this.upload(event) }),
-          ]),
-          this.uploadError ? m('p[role=alert]', this.uploadError) : null,
-          m('ul.ExtAttachmentPicker-items', this.files.map(file => m('li', { key: file.id },
-            m('button.Button[type=button]', { disabled: busy, onclick: () => this.choose(file) }, [
-              file.kind === 'image' ? m('img', { src: file.url, alt: '', loading: 'lazy' })
-                : m('i', { className: kinds[file.kind].icon, 'aria-hidden': 'true' }),
-              m('span', nameOf(file)),
-            ])))),
-          this.loading ? m('p[role=status]', '正在读取附件…') : null,
-          this.loadError ? m('p[role=alert]', '附件加载失败。') : null,
-          !this.loading && !this.loadError && !this.files.length ? m('p', '没有找到' + format.label + '。') : null,
-          this.loadError || this.cursor ? button(this.loadError ? '重试' : '加载更多',
-            () => this.load(this.loadError ? this.retryCursor : this.cursor), busy) : null,
-        ]);
-      }
-    }
-    window.ExtAttachmentEditor.pick = attrs => app.modal.show(AttachmentPicker, attrs);
   });
 })();
 

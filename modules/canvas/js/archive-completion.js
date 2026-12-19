@@ -8,7 +8,7 @@
     className: 'ExtCanvas-archiveSuggestions',
     available: () => canvas()?.canEmbedArchives === true,
     label: '选择画板归档',
-    menu: { label: '画板归档', order: 5 },
+    menu: { label: '画板归档', icon: 'fas fa-palette', order: 5 },
     empty: '没有匹配的已归档版本',
     query: value => {
       const text = value.trim();

@@ -15,10 +15,18 @@ final readonly class ProfileAccess implements ReferenceAccess
 
     public function allows(User $actor, Builder $references): bool
     {
-        return $actor->can('viewForum') && $this->db->table('ext_profiles')
+        $reference = $references->first(['subject_id', 'attachment_id']);
+        if (!$actor->can('viewForum') || $reference === null) {
+            return false;
+        }
+        $profile = $this->db->table('ext_profiles')
             ->where('is_public', true)
             ->whereIn('user_id', User::query()->whereVisibleTo($actor)->select('users.id'))
-            ->whereIn('user_id', $references->select('subject_id'))
-            ->exists();
+            ->where('user_id', $reference->subject_id)->first(['publication', 'moderation']);
+        if ($profile === null || $profile->moderation === null) {
+            return $profile !== null;
+        }
+        $visible = ProfileDocument::visible(ProfileModeration::publication($profile), false);
+        return $visible !== null && in_array($reference->attachment_id, ProfileDocument::images(ProfileDocument::renderedFrame($visible)), true);
     }
 }

@@ -17,7 +17,7 @@ final class BangumiApi extends Api
     protected function dispatch(User $actor, string $method, array $route, array $query, array $body): JsonResponse
     {
         Input::fields($query, []);
-        Input::fields($body, ['q', 'kind', 'page', 'entryId', 'tagIds', 'title', 'content'], ['q', 'kind']);
+        Input::fields($body, ['q', 'kind', 'page', 'entryId', 'proposalId', 'expectedCandidateId', 'tagIds', 'title', 'content'], ['q', 'kind']);
         [, $category, $type] = $this->preview->context($actor, $body);
         $q = trim(Input::text($body['q'], 'q', 300));
         $kind = $body['kind'];

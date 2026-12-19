@@ -21,15 +21,23 @@
     return m(core('common/components/Link'), { href: app.route('discussion', { id }) }, label);
   }
 
+  function filterRow(label, choices) {
+    const row = m('.ExtWiki-choiceRow', choices);
+    return label ? m('.ExtWiki-filterRow', [m('span.ExtWiki-filterLabel', label), row]) : row;
+  }
+
   async function openWikiComposer(directory, categoryId) {
+    const intent = window.ExtDrafts?.beginSwitch();
     await app.tagList?.load(['parent']);
+    if (intent && !intent.current()) return;
     const category = directory.items.find(item => item.id === categoryId && item.canCreate);
-    const root = directory.rootTagId ? app.store.getById('tags', directory.rootTagId) : null;
+    const rootId = category?.parentId ?? directory.roots.find(item => item.canCreate)?.id;
+    const root = rootId ? app.store.getById('tags', rootId) : null;
     if (!directory.canCreate || !root) {
       app.alerts.show({ type: 'warning' }, '没有可用的 Wiki 主标签。');
       return;
     }
-    const component = await app.composer.load(() => registry.asyncModuleImport('flarum/forum/components/DiscussionComposer'), {});
+    const component = await app.composer.load(() => registry.asyncModuleImport('flarum/forum/components/DiscussionComposer'), { extDraftIntent: intent });
     if (!component) return;
     const child = category ? app.store.getById('tags', category.id) : null;
     app.composer.fields.tags = child ? [root, child] : [root];
@@ -37,13 +45,12 @@
   }
 
   function previewSource(source) {
-    const start = /^---[ \t]*\r?\n/.exec(source);
-    if (!start) return source;
-    const end = /^---[ \t]*(?:\r?\n|(?![\s\S]))/m.exec(source.slice(start[0].length));
-    return end ? source.slice(start[0].length + end.index + end[0].length) : source;
+    const start = window.ExtWikiBodyStart(source);
+    return start > source.length ? source : source.slice(start);
   }
 
   window.ExtWikiPostPreview = composer => {
+    if (composerWikiType(composer)?.typeKey === 'article') return;
     const post = composer.body?.attrs.post;
     const content = composer.fields.content();
     if (post) {
@@ -51,13 +58,22 @@
       const entry = post.discussion().id();
       return { entry, source: previewSource(content), wikiPreview: { entryId: entry, content } };
     }
-    if (!composerWikiType(composer)) return;
+    const proposal = composer.fields.extWikiProposal;
+    if (composerWikiType(composer)?.typeKey !== 'wiki') return;
     const tagIds = (composer.fields.tags ?? []).map(tag => tag.id());
-    return { source: previewSource(content), wikiPreview: { content, tagIds, title: composer.fields.title() } };
+    const sample = window.ExtWikiBangumiSample?.(composer);
+    return { entry: proposal?.entryId, source: previewSource(content), wikiPreview: {
+      content, tagIds, title: composer.fields.title(), ...(sample && { title: sample.title, draftPatch: sample.draftPatch }), ...(proposal?.entryId ? { entryId: proposal.entryId } : {}),
+      ...(proposal?.id && !proposal.entryId && { proposalId: proposal.id, expectedCandidateId: proposal.expectedCandidateId }),
+    } };
   };
 
+  const wikiHint = '输入正文，点「＋」插入链接或组件';
   function renderWikiComposer(component, render, args, preview = component.jumpToPreview) {
-    const { className } = component.attrs;
+    const { className, submitLabel, titlePlaceholder, placeholder } = component.attrs;
+    component.attrs.titlePlaceholder = composerWikiType(component.composer)?.typeKey === 'article' ? '文章标题' : '条目标题';
+    component.attrs.placeholder = wikiHint;
+    component.attrs.submitLabel = component.composer.fields.extWikiProposal?.id ? '更新提案' : '提交修订提案';
     const originalPreview = component.jumpToPreview;
     component.attrs.className = className ? className + ' ExtWiki-composer' : 'ExtWiki-composer';
     component.jumpToPreview = preview;
@@ -65,35 +81,53 @@
       return render(...args);
     } finally {
       component.attrs.className = className;
+      component.attrs.submitLabel = submitLabel;
+      component.attrs.titlePlaceholder = titlePlaceholder;
+      component.attrs.placeholder = placeholder;
       component.jumpToPreview = originalPreview;
     }
   }
 
-  function installComposer(extend, override) {
-    class WikiPreviewModal extends core('common/components/Modal') {
-      className() { return 'ExtWiki-previewModal Modal--large'; }
-      title() { return '预览'; }
-      content() {
-        return m('.Modal-body', m(core('forum/components/ComposerPostPreview'), {
-          className: 'Post-body ExtWiki-draftPreview', composer: this.attrs.composer,
-        }));
-      }
-    }
-
-    extend(core('common/Model').prototype, 'save', function (promise, data) {
-      if (!Number.isInteger(data?.extWikiExpectedRevision)) return;
-      const entry = this.discussion().id();
-      promise.then(() => document.dispatchEvent(new CustomEvent('ext:wiki-fields-saved', { detail: { entry } })), () => {});
+  function summaryField(fields) {
+    return m('input.FormControl.ExtWiki-summary[type=text]', {
+      maxlength: 160, placeholder: '修改说明（可选）', 'aria-label': '修改说明',
+      value: fields.extReviewSummary || '', oninput: e => { fields.extReviewSummary = e.target.value; },
     });
+  }
+
+  function installComposer(extend, override) {
+    whenLoaded('common/components/TextEditor', Component => {
+      extend(Component.prototype, 'toolbarItems', function (items) {
+        const composer = this.attrs.composer;
+        if (composer && !composer.extTemplateType && app.session.user && composerWikiType(composer)) {
+          items.add('ext-wiki-byline', m(window.ExtWikiBylines.Menu, { composer }), -11);
+        }
+      });
+    });
+
     whenLoaded('forum/components/EditPostComposer', Component => {
       extend(Component.prototype, 'oninit', function () {
         const post = this.attrs.post;
-        if (post.number() === 1 && post.discussion()?.attribute('extDocumentType') === 'wiki') {
+        if (post.number() === 1 && ['wiki', 'article'].includes(post.discussion()?.attribute('extDocumentType'))) {
           this.extWikiExpectedRevision = post.discussion().attribute('extWikiRevision');
+          this.extWikiBaseRevisionId = post.discussion().attribute('extWikiBaseRevisionId') ?? null;
+          this.composer.fields.extWikiBaseRevisionId = this.extWikiBaseRevisionId;
         }
       });
-      extend(Component.prototype, 'data', function (data) {
-        if (Number.isInteger(this.extWikiExpectedRevision)) data.extWikiExpectedRevision = this.extWikiExpectedRevision;
+      extend(Component.prototype, 'oncreate', function () {
+        if (Number.isInteger(this.extWikiExpectedRevision) && !this.attrs.extDraftId) {
+          window.ExtBibliography.ready(this.composer).catch(() => {}); // Retried on demand.
+        }
+      });
+      override(Component.prototype, 'hasChanges', function (original) {
+        const fields = this.composer.fields;
+        return (fields.extReviewSummary || '') !== (fields.extInitialReviewSummary || '') || window.ExtWikiBylines.dirty(this.composer) || window.ExtBibliography.dirty(this.composer) || original();
+      });
+      override(Component.prototype, 'onsubmit', function (original, ...args) {
+        return Number.isInteger(this.extWikiExpectedRevision) ? window.ExtWikiReviews.submit(this) : original(...args);
+      });
+      extend(Component.prototype, 'headerItems', function (items) {
+        if (Number.isInteger(this.extWikiExpectedRevision)) items.add('ext-review-summary', summaryField(this.composer.fields), -20);
       });
       override(Component.prototype, 'view', function (original, ...args) {
         return Number.isInteger(this.extWikiExpectedRevision) ? renderWikiComposer(this, original, args) : original(...args);
@@ -101,10 +135,40 @@
     });
 
     whenLoaded('forum/components/DiscussionComposer', Component => {
+      extend(Component.prototype, 'oninit', function () {
+        if (!this.attrs.extWikiProposal) return;
+        const { fields } = this.composer;
+        fields.extWikiProposal = this.attrs.extWikiProposal;
+        // Set all initial fields before the first toolbar snapshot. The editor
+        // may already accept input by the time editorReady() resolves.
+        if (!this.attrs.extWikiInitial) return;
+        const { snapshot, tags, summary, conflictDraft, bylineReason } = this.attrs.extWikiInitial;
+        fields.title(snapshot.title);
+        fields.tags = tags;
+        fields.extInitialReviewSummary = fields.extReviewSummary = summary || '';
+        if (conflictDraft || bylineReason) fields.extWikiBylines = { bylineReason, conflictDraft };
+        window.ExtBibliography.load(this.composer, snapshot);
+      });
+      override(Component.prototype, 'hasChanges', function (original) {
+        const fields = this.composer.fields;
+        return (fields.extReviewSummary || '') !== (fields.extInitialReviewSummary || '') || window.ExtWikiBylines.dirty(this.composer) || window.ExtBibliography.dirty(this.composer) || original();
+      });
+      const proposing = component => !!window.ExtWikiReviews.inspectEditor(component) || !!composerWikiType(component.composer);
+      extend(Component.prototype, 'headerItems', function (items) {
+        if (!proposing(this)) return;
+        items.add('ext-review-summary', summaryField(this.composer.fields), -20);
+        const editing = window.ExtWikiReviews.inspectEditor(this);
+        const label = composerWikiType(this.composer)?.typeKey === 'article' ? '新建共编文章' : '新建 Wiki 条目';
+        const target = editing?.id ? '更新提案 #' + editing.id : '建议修改';
+        items.setContent('title', m('h3', editing ? target + (editing.baseRevisionId ? ' · 基于 #' + editing.baseRevisionId : '') : label));
+      });
+      override(Component.prototype, 'onsubmit', function (original, ...args) {
+        return proposing(this) ? window.ExtWikiReviews.submit(this) : original(...args);
+      });
       override(Component.prototype, 'view', function (original, ...args) {
-        if (!composerWikiType(this.composer)) return original(...args);
+        if (!proposing(this)) return original(...args);
         return renderWikiComposer(this, original, args,
-          this.jumpToPreview ?? (() => app.modal.show(WikiPreviewModal, { composer: this.composer })));
+          this.jumpToPreview ?? (() => window.ExtCommunity.previewPost(this.composer)));
       });
     });
   }
@@ -128,14 +192,87 @@
     };
   }
 
-  function installPage(extend) {
+  function poster(item) {
+    return m('span.ExtWiki-poster', { 'aria-hidden': true, 'data-color': Number(item.id) % 5 }, [
+      m('i', { className: item.category?.icon || 'fas fa-book-open' }),
+      m('span', Array.from(item.title.replace(/^[「『《【\s]+/u, '')).slice(0, 2).join('')),
+      item.image?.src && m('img', {
+        src: item.image.src, alt: '', loading: 'lazy', decoding: 'async',
+        onerror: event => { event.currentTarget.hidden = true; },
+      }),
+    ]);
+  }
+
+  // No extra work on narrow layouts until the selection is near the viewport.
+  class WikiSelection {
+    oncreate({ dom }) {
+      if (!window.IntersectionObserver) return this.load();
+      this.observer = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting) return;
+        this.observer.disconnect();
+        this.load();
+      }, { rootMargin: '160px' });
+      this.observer.observe(dom);
+    }
+
+    onremove() {
+      this.observer?.disconnect();
+      this.request?.abort();
+    }
+
+    async load() {
+      const { signal } = this.request = new AbortController();
+      this.failed = false;
+      try {
+        const result = await window.ExtEditorCompletion.request('/wiki/entries?view=covers&limit=6', { signal });
+        if (signal.aborted) return;
+        this.entries = result.data;
+        this.tags = result.meta.suggestedTags;
+      } catch {
+        if (!signal.aborted) this.failed = true;
+      } finally {
+        if (!signal.aborted) m.redraw();
+      }
+    }
+
+    view() {
+      const Link = core('common/components/Link');
+      const wiki = app.route('ext.wiki');
+      return m('aside.ExtWiki-selection', [
+        m('section', [
+          m('header', [
+            m('h2', [m('i.fas.fa-book-open[aria-hidden=true]'), 'Wiki 选读']),
+            m(Link, { href: wiki }, '全部 ›'),
+          ]),
+          this.failed ? m('button.Button[type=button]', { onclick: () => this.load() }, '重新加载')
+            : !this.entries ? m(core('common/components/LoadingIndicator'))
+            : this.entries.length ? m('.ExtWiki-picks', this.entries.map(item =>
+              discussionLink(item.id, [poster(item), m('strong', item.title)])))
+            : m('p.ExtWiki-note', '暂无可见条目'),
+          m(Link, { href: app.route('ext.wiki.publications'), className: 'Button Button--block' }, '浏览刊物'),
+        ]),
+        this.tags?.length > 0 && m('section', [
+          m('h2', [m('i.fas.fa-tag[aria-hidden=true]'), 'Wiki 标签']),
+          m('.ExtWiki-choiceRow', this.tags.map(tag => m(Link, {
+            href: wiki + '?' + filterParams({ tags: [tag.key] }), className: 'Button ExtWiki-tagChip',
+          }, tag.label))),
+        ]),
+      ]);
+    }
+  }
+
+  function installPage(extend, override) {
     const Page = core('common/components/Page');
     class WikiPage extends Page {
       oninit(vnode) {
         super.oninit(vnode);
         app.setTitle('Wiki');
+        this.layoutKey = 'ext.wiki.layout:' + app.forum.attribute('basePath');
+        this.covers = true;
+        try { this.covers = localStorage.getItem(this.layoutKey) !== 'list'; } catch { /* Keep the default view. */ }
         this.categories = [];
         this.labels = new Map();
+        this.searchScope = 'titles';
         this.tagQuery = '';
         this.candidates = [];
         this.loadCategories();
@@ -185,10 +322,27 @@
         m.route.set(app.route('ext.wiki') + (params ? '?' + params : ''));
       }
 
+      submitSearch(event) {
+        event.preventDefault();
+        if (this.composing) return;
+        const q = this.query.trim();
+        if (this.searchScope === 'body') {
+          const { categoryTagId: tagId, tags } = this.filters;
+          const url = app.route('ext.wiki') + (this.signature ? '?' + this.signature : '');
+          window.ExtWikiSearch.directory = { user: app.session.user, url, scroll: window.scrollY };
+          m.route.set(window.ExtWikiSearch.url({ from: 'wiki', type: 'wiki', q, tagId, tags }));
+        } else if (Array.from(q).length > 80) {
+          window.ExtCommunity.notifyError('标题或别名最多搜索 80 个字符。');
+        } else {
+          this.go({ q });
+        }
+      }
+
       async load(cursor = '') {
         this.entryRequest?.abort();
         const request = this.entryRequest = new AbortController();
         if (!cursor) {
+          this.includeImages = this.covers;
           this.items = [];
           this.suggestions = [];
           this.cursor = '';
@@ -196,7 +350,7 @@
         this.loading = true;
         this.retryCursor = null;
         const params = filterParams(this.filters);
-        params.set('view', 'directory');
+        params.set('view', this.includeImages ? 'covers' : 'directory');
         if (cursor) params.set('cursor', cursor);
         try {
           const result = await window.ExtEditorCompletion.request(`/wiki/entries?${params}`, { signal: request.signal });
@@ -206,6 +360,15 @@
             if (!cursor) {
               this.suggestions = result.meta.suggestedTags ?? [];
               for (const [key, label] of Object.entries(result.meta.selectedLabels ?? {})) this.labels.set(key, label);
+              const prior = window.ExtWikiSearch.directory;
+              if (prior) {
+                window.ExtWikiSearch.directory = null;
+                const url = app.route('ext.wiki') + (this.signature ? '?' + this.signature : '');
+                if (prior.user === app.session.user && url === prior.url) {
+                  m.redraw();
+                  requestAnimationFrame(() => { if (!request.signal.aborted) window.scrollTo(0, prior.scroll); });
+                }
+              }
             }
           }
         } catch {
@@ -274,13 +437,37 @@
         }, tag.label);
       }
 
+      layoutToggle() {
+        const label = this.covers ? '切换为列表' : '切换为封面';
+        return m('button.Button.Button--icon[type=button]', {
+          title: label, 'aria-label': label,
+          onclick: () => {
+            this.covers = !this.covers;
+            try { localStorage.setItem(this.layoutKey, this.covers ? 'covers' : 'list'); } catch {
+              app.alerts.show({ type: 'warning' }, '浏览器未允许保存目录视图，本次选择仅在当前页面有效。');
+            }
+            if (this.covers && !this.includeImages) this.load();
+          },
+        }, m('i.fas', { className: this.covers ? 'fa-list' : 'fa-th-large', 'aria-hidden': true }));
+      }
+
+      entry(item) {
+        const title = this.covers ? [
+          poster(item),
+          m('strong', item.title),
+        ] : item.title;
+        return m('li', { key: item.id }, [
+          categoryTag(item.category), discussionLink(item.id, title),
+          item.tags.length > 0 && m('.ExtWiki-directoryTags', item.tags.map(tag => this.chip(tag))),
+        ]);
+      }
+
       tagField() {
         if (this.filters.tags.length >= maxFilters || (!this.items.length && !this.tagOpen)) return null;
         return m('div.ExtWiki-tagBrowse', { onkeydown: event => {
           if (event.key === 'Escape' && this.tagOpen && !event.isComposing) this.closeTags(true);
         } }, [
-          m('.ExtWiki-choiceRow', [
-            this.suggestions.length ? m('span.ExtWiki-filterLabel', '标签') : null,
+          filterRow(this.suggestions.length ? '标签' : '', [
             ...this.suggestions.map(tag => this.chip(tag)),
             m('button.Button.Button--link[type=button]', {
               'aria-expanded': String(!!this.tagOpen), 'aria-controls': 'ExtWiki-tag-picker',
@@ -320,31 +507,47 @@
         const { q, categoryTagId, tags } = this.filters;
         const filtered = q || categoryTagId || tags.length;
         return m('.ExtPage.ExtWiki-page.container', { oncreate: ({ dom }) => { this.element = dom; } }, [
-          m('header.ExtPage-heading.ExtWiki-heading', [m('h1', 'Wiki'), this.canCreate ? m('button.Button.Button--primary', {
-            onclick: () => openWikiComposer(this.directory, categoryTagId).catch(() =>
-              app.alerts.show({ type: 'error' }, '无法打开 Wiki 编辑器，请重试。')),
-          }, '新建条目') : null]),
-          m('form.ExtWiki-search', { onsubmit: event => { event.preventDefault(); this.go({ q: this.query.trim() }); } }, [
-            m('.ExtWiki-queryField', [
-              m('label.ExtWiki-filterLabel[for=ExtWiki-query]', '标题或别名'),
-              m('.ExtWiki-queryControls', [
-                m('input.FormControl#ExtWiki-query[type=search]', {
-                  'aria-label': '搜索 Wiki 条目', placeholder: '搜索 Wiki 条目', value: this.query,
-                  oninput: event => { this.query = event.target.value; },
-                  oncreate: ({ dom }) => { this.queryInput = dom; },
-                }),
-                m('button.Button[type=submit]', '搜索'),
-              ]),
+          m('header.ExtPage-heading.ExtWiki-heading', [
+            m('h1', 'Wiki'),
+            m('.ExtWiki-headingActions', [
+              app.session.user && m(core('common/components/LinkButton'), {
+                className: 'Button Button--link', href: app.route('ext.wiki.library'), icon: 'fas fa-bookmark',
+              }, '条目与关注'),
+              app.session.user && m(core('common/components/LinkButton'), {
+                className: 'Button Button--link', href: app.route('ext.wiki.proposals'), icon: 'fas fa-code-branch',
+              }, '修订提案'),
+              this.canCreate && m('button.Button.Button--primary', {
+                onclick: () => openWikiComposer(this.directory, categoryTagId).catch(() =>
+                  app.alerts.show({ type: 'error' }, '无法打开 Wiki 编辑器，请重试。')),
+              }, '新建条目'),
             ]),
           ]),
+          m('form.ExtWiki-search', { role: 'search', 'aria-label': 'Wiki 搜索', onsubmit: event => this.submitSearch(event) }, [
+            m('select.FormControl', {
+              'aria-label': '搜索范围', value: this.searchScope,
+              onchange: event => { this.searchScope = event.target.value; this.queryInput.focus(); },
+            }, [
+              m('option', { value: 'titles' }, '标题或别名'),
+              m('option', { value: 'body' }, '文档正文'),
+            ]),
+            m('input.FormControl#ExtWiki-query[type=search]', {
+              'aria-label': this.searchScope === 'body' ? '搜索文档正文' : '搜索 Wiki 条目标题或别名',
+              placeholder: '关键词', value: this.query, maxlength: this.searchScope === 'body' ? 100 : 80,
+              oncompositionstart: () => { this.composing = true; },
+              oncompositionend: event => { this.composing = false; this.query = event.target.value; },
+              oninput: event => { this.query = event.target.value; },
+              oncreate: ({ dom }) => { this.queryInput = dom; },
+            }),
+            m('button.Button.Button--icon[type=submit]', { 'aria-label': '搜索', title: '搜索' },
+              m('i.fas.fa-search', { 'aria-hidden': true })),
+            this.layoutToggle(),
+          ]),
           this.categories.length ? (this.categories.length <= 4
-            ? m('.ExtWiki-choiceRow', [
-                m('span.ExtWiki-filterLabel', '分类'),
-                ...[{ id: '', name: '全部' }, ...this.categories].map(({ id, name }) => m('button.Button[type=button]', {
+            ? filterRow('分类', [{ id: '', name: '全部' }, ...this.categories].map(({ id, name }) =>
+                m('button.Button[type=button]', {
                   className: id === categoryTagId ? 'Button--primary' : '',
                   'aria-pressed': String(id === categoryTagId), onclick: () => this.go({ categoryTagId: id }),
-                }, name)),
-              ])
+                }, name)))
             : m('label.ExtWiki-categoryField', [
                 m('span.ExtWiki-filterLabel', '分类'),
                 m('select.FormControl', { value: categoryTagId, onchange: event => this.go({ categoryTagId: event.target.value }) }, [
@@ -369,10 +572,8 @@
           }, '清空标签'))] : [])) : null,
           this.tagField(),
           m('section', { 'aria-label': 'Wiki 条目列表', 'aria-busy': String(this.loading) }, [
-            this.items.length ? m('ul.ExtWiki-directory', this.items.map(item => m('li', { key: item.id }, [
-              categoryTag(item.category), discussionLink(item.id, item.title),
-              m('.ExtWiki-directoryTags', item.tags.map(tag => this.chip(tag))),
-            ]))) : null,
+            this.items.length ? m('ul.ExtWiki-directory', { className: this.covers ? 'ExtWiki-covers' : '' },
+              this.items.map(item => this.entry(item))) : null,
             this.loading ? m('p.ExtWiki-note[role=status]', '正在加载 Wiki…') : null,
             this.retryCursor !== null ? m('p[role=alert]', ['加载失败。', m('button.Button.Button--link[type=button]', {
               onclick: () => this.load(this.retryCursor),
@@ -405,11 +606,10 @@
       });
     });
     whenLoaded('forum/components/IndexPage', Component => {
-      extend(Component.prototype, 'sidebarItems', function (items) {
-        if (!app.forum.attribute('extWikiDirectory')) return;
-        items.add('ext-wiki', m(core('common/components/Link'), {
-          className: 'Button Button--link', href: app.route('ext.wiki'),
-        }, 'Wiki'));
+      override(Component.prototype, 'sidebar', function (original) {
+        const nav = original();
+        if (!app.forum.attribute('extWikiDirectory') || !['ext.home', 'index'].includes(this.attrs.routeName)) return nav;
+        return [nav, m(WikiSelection)];
       });
     });
   }
@@ -417,7 +617,7 @@
   app.initializers.add('local-ext-wiki', () => {
     const { extend, override } = core('common/extend');
     installComposer(extend, override);
-    installPage(extend);
+    installPage(extend, override);
     whenLoaded('forum/components/DiscussionHero', Component => {
       override(Component.prototype, 'className', function (original) {
         const name = original();
@@ -426,6 +626,7 @@
     });
     whenLoaded('forum/components/DiscussionPage', Component => {
       override(Component.prototype, 'positionChanged', function (original, start, end) {
+        if (window.ExtWikiReviews?.active?.()) return;
         if (this.discussion) {
           const address = app.route('discussion', { id: this.discussion.id() });
           const path = window.location.pathname;

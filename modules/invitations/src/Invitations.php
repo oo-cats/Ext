@@ -11,12 +11,13 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
+use Local\Ext\Common\Operations;
 use Local\Ext\Shop\DeliveryContext;
 use SensitiveParameter;
 
 final readonly class Invitations
 {
-    public function __construct(private ConnectionInterface $db, private InvitationCode $codes) {}
+    public function __construct(private ConnectionInterface $db, private InvitationCode $codes, private \Illuminate\Contracts\Container\Container $container) {}
 
     public function issue(DeliveryContext $context): array
     {
@@ -46,15 +47,84 @@ final readonly class Invitations
         throw new ApiError('delivery_unavailable');
     }
 
+    private function refundIssue(?object $row, array $receipt): ?string
+    {
+        if ($row === null || (string) $row->id !== ($receipt['entitlementRef'] ?? null)) {
+            return 'delivery_unavailable';
+        }
+
+        return $row->redeemed_at !== null ? 'invitation_used' : null;
+    }
+
+    public function refundBlocker(DeliveryContext $context, array $receipt): ?string
+    {
+        $row = $context->connection->table('ext_invitations')->where('order_id', $context->orderId)->first(['id', 'redeemed_at']);
+
+        return $this->refundIssue($row, $receipt);
+    }
+
     public function revoke(DeliveryContext $context, array $receipt): void
     {
         $query = $context->connection->table('ext_invitations')->where('order_id', $context->orderId);
         $row = (clone $query)->lockForUpdate()->first(['id', 'redeemed_at', 'revoked_at', 'reward_status']);
-        if ($row === null || (string) $row->id !== ($receipt['entitlementRef'] ?? null) || $row->redeemed_at !== null || $row->revoked_at !== null) {
+        if ($this->refundIssue($row, $receipt) !== null) {
             throw new ApiError('refund_unavailable');
         }
-        $query->update(['revoked_at' => $context->now, 'code_secret' => null,
-            'reward_status' => $row->reward_status === 'none' ? 'none' : 'skipped']);
+        // A moderator may already have invalidated a leaked code without refunding the order.
+        if ($row->revoked_at === null) {
+            $query->update(self::revoked($row, $context->now));
+        }
+    }
+
+    private static function revoked(object $row, string $now): array
+    {
+        return ['revoked_at' => $now, 'code_secret' => null,
+            'reward_status' => $row->reward_status === 'none' ? 'none' : 'skipped'];
+    }
+
+    private function actions(string $id): Builder
+    {
+        return $this->db->table('ext_invitation_actions')->where('invitation_id', $id)->orderByDesc('id');
+    }
+
+    public function lastAction(string $id): ?array
+    {
+        $row = $this->actions($id)->first();
+
+        return $row ? ['id' => (string) $row->id, 'action' => $row->action, 'actorId' => (string) $row->actor_id,
+            'at' => Input::iso($row->created_at), 'reason' => $row->reason] : null;
+    }
+
+    public function changeCode(User $actor, string $id, array $body): void
+    {
+        $fields = ['action', 'reason', 'expectedActionId'];
+        Input::fields($body, $fields, $fields);
+        $action = Input::option($body['action'], 'action', ['revoke', 'replace']);
+        $reason = trim(Input::text($body['reason'], 'reason', 500));
+        $expected = $body['expectedActionId'] === null ? null : Input::id($body['expectedActionId'], 'expectedActionId');
+
+        $this->db->transaction(function () use ($actor, $id, $action, $reason, $expected): void {
+            $query = $this->db->table('ext_invitations')->where('id', $id);
+            $row = (clone $query)->lockForUpdate()->first() ?? throw new ApiError('invitation_not_found', 404);
+            $now = gmdate('Y-m-d H:i:s');
+            $last = $this->actions($id)->lockForUpdate()->first(['id']);
+            if (($last ? (string) $last->id : null) !== $expected || self::status($row, $now) !== 'available') {
+                throw new ApiError('invitation_changed');
+            }
+
+            if ($action === 'replace') {
+                [$digest, $secret] = $this->codes->issue();
+                $query->update(['code_digest' => $digest, 'code_secret' => $secret]);
+            } else {
+                $query->update(self::revoked($row, $now));
+            }
+            $actionId = $this->db->table('ext_invitation_actions')->insertGetId([
+                'invitation_id' => $id, 'actor_id' => $actor->id, 'action' => $action,
+                'reason' => $reason, 'created_at' => $now,
+            ]);
+            Operations::record($this->db, $actor, 'invitations.revoke', 'invitations.'.$action, 'invitation', $id,
+                userId: (string) $row->inviter_id, reference: (string) $actionId);
+        }, 3);
     }
 
     public function redeem(#[SensitiveParameter] string $code, Closure $create): User
@@ -72,7 +142,11 @@ final readonly class Invitations
             if (!$user instanceof User || !$user->wasRecentlyCreated || !$user->id || $user->getConnection() !== $this->db) {
                 throw new ApiError('invitation_registration_unavailable', 503);
             }
-            $query->update(['invitee_id' => $user->id, 'redeemed_at' => $now, 'code_secret' => null, 'next_run_at' => $now]);
+            $query->update(['invitee_id' => $user->id, 'redeemed_at' => $now, 'activated_at' => $user->is_email_confirmed ? $now : null, 'code_secret' => null, 'next_run_at' => $now]);
+
+            if ($user->is_email_confirmed && $row->inviter_id !== null) {
+                $this->notifyInviter((string) $row->inviter_id, $now);
+            }
 
             return $user;
         });
@@ -81,8 +155,22 @@ final readonly class Invitations
     public function wake(int $userId): void
     {
         $now = gmdate('Y-m-d H:i:s');
-        $this->db->table('ext_invitations')->where('invitee_id', $userId)->whereNull('confirmed_at')
-            ->where('next_run_at', '>', $now)->update(['next_run_at' => $now]);
+        $this->db->transaction(function () use ($userId, $now) {
+            $query = $this->db->table('ext_invitations')->where('invitee_id', $userId)->whereNull('confirmed_at')->whereNull('activated_at');
+            $row = (clone $query)->lockForUpdate()->first(['inviter_id']);
+            if ($row) {
+                $query->update(['activated_at' => $now, 'next_run_at' => $now]);
+                if ($row->inviter_id !== null) {
+                    $this->notifyInviter((string) $row->inviter_id, $now);
+                }
+            }
+        }, 3);
+    }
+
+    private function notifyInviter(string $id, string $now): void
+    {
+        $this->container->make(\Local\Ext\Tasks\Rechecks::class)->notify(\Local\Ext\Tasks\PostRechecks::SOURCE,
+            \Local\Ext\Tasks\PostRechecks::INVITE_CONFIRMED, $id, Input::iso($now), observe: true);
     }
 
     public function record(string $id, ?int $inviter = null): object
@@ -100,6 +188,12 @@ final readonly class Invitations
         }
 
         return $this->codes->reveal($row->code_secret);
+    }
+
+    public function orderLinks(int $inviter, array $ids): array
+    {
+        return $this->db->table('ext_invitations')->where('inviter_id', $inviter)->whereIn('id', $ids)
+            ->get(['id', 'order_id'])->mapWithKeys(static fn ($row) => [$row->id => ['invitationOrderId' => (string) $row->order_id]])->all();
     }
 
     public function ownerDetail(string $id, int $inviter): array

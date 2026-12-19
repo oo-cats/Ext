@@ -41,24 +41,31 @@
     }
   }
 
-  function readFormattedList(node) {
+  function readFormattedList(node, limit) {
     let list = node.nextSibling;
     while (list?.nodeType === Node.TEXT_NODE && !list.textContent.trim()) list = list.nextSibling;
-    if (list?.localName !== 'ol') return null;
+    if (list?.localName !== 'ol') return { error: '请在曲目列表下方用「1. 」开始有序列表。' };
     const tracks = [];
-    const seen = new Set();
+    const seen = new Map();
     for (const row of list.children) {
+      const n = tracks.length + 1;
+      if (n > limit) return { list, n, error: '歌单最多收录 ' + limit + ' 首曲目。' };
       const content = row.children.length === 1 && row.firstElementChild.localName === 'p' ? row.firstElementChild : row;
       const ref = content.firstElementChild;
       const title = ref?.querySelector('.ExtMusic-ref-title')?.textContent.trim();
       if (row.localName !== 'li' || content.children.length !== 1 || !ref?.matches('.ExtMusic-ref[data-kind="track"]') || !title
-        || Array.from(content.childNodes).some(child => child !== ref && child.textContent.trim()) || seen.has(ref.dataset.target)) {
-        return null;
+        || Array.from(content.childNodes).some(child => child !== ref && child.textContent.trim())) {
+        return { list, n, error: '第 ' + n + ' 项只允许一个单曲引用。' };
       }
-      seen.add(ref.dataset.target);
-      tracks.push({ id: ref.dataset.target, title });
+      if (ref.hasAttribute('data-play') || ref.hasAttribute('data-queue')) {
+        return { list, n, error: '第 ' + n + ' 项含播放参数，请把参数写在曲目列表标记后。' };
+      }
+      const id = ref.dataset.target;
+      if (seen.has(id)) return { list, n, error: '第 ' + n + ' 项与第 ' + seen.get(id) + ' 项重复。' };
+      seen.set(id, n);
+      tracks.push({ id, title });
     }
-    return { list, tracks };
+    return tracks.length < 2 ? { list, error: '歌单至少需要两首曲目。' } : { list, tracks };
   }
 
   function button(className, label, action, attrs = {}) {
@@ -113,7 +120,12 @@
           state.tracks = tracks;
           state.readFailed = false;
         }
-        detail.tracks = trackId ? tracks.filter(track => track.id === trackId) : tracks;
+        detail.tracks = (trackId ? tracks.filter(track => track.id === trackId) : tracks)
+          .filter(track => track.streamUrl !== null);
+        if (tracks.length && !detail.tracks.length && (!trackId || tracks.some(track => track.id === trackId))) {
+          state.feedback = '曲目暂不可播放。';
+          return;
+        }
         if (trackId && !detail.tracks.length) {
           state.feedback = '此曲目已移除，已更新曲目列表。';
           return;
@@ -259,6 +271,8 @@
         ...choices.filter(choice => choice.placement !== policy.placement || choice.play !== policy.play)
           .map(choice => item(actionLabel(choice), () => submit(state, choice))),
         playlist ? null : item('查看队列', showQueue),
+        !playlist && state.target && app.session.user && window.extOperations
+          ? item('举报音频', () => window.extOperations.report('attachment', state.target, null)) : null,
       ]) : null,
     ]);
   }
@@ -284,6 +298,10 @@
               track.artist ? m('small', track.artist) : null,
               playing ? m('small.ExtMusic-ref-now', playing) : null,
             ]),
+            !preview && app.session.user && window.extOperations && track.streamUrl
+              ? button('ExtMusic-card-play.ExtMusic-ref-control', icon('flag'),
+                () => window.extOperations.report('attachment', track.id, null), { 'aria-label': '举报音频《' + track.title + '》' }) : null,
+            !preview && track.streamUrl === null ? m('small', '不可播放') :
             !preview ? button('ExtMusic-card-play.ExtMusic-ref-control', icon('play'),
               () => submit(state, { placement: 'next', play: 'now' }, { trackId: track.id }),
               { 'aria-label': '播放《' + track.title + '》', 'aria-disabled': busy ? 'true' : undefined }) : null,
@@ -310,8 +328,8 @@
       controls(state),
     ] : m('div.ExtMusic-tracklist-actions', [
       m('div.ExtMusic-tracklist-heading', [icon('music'), m('strong', '曲目'),
-        tracks?.length ? m('small', tracks.length + ' 首') : null]),
-      tracks?.length && !preview ? controls(state) : null,
+        tracks?.length ? m('small', tracks.length + (preview ? ' / ' + state.limit : '') + ' 首') : null]),
+      tracks?.length ? controls(state) : null,
     ]);
     m.render(state.mount, [
       header,
@@ -368,11 +386,20 @@
 
   function renderTracklists(root, context) {
     const slots = root.querySelectorAll(':scope > .ExtMusic-tracklist');
-    if (slots.length !== 1) return null;
-    const node = slots[0];
-    const source = tracklistSource(context);
     const { preview, composer } = context;
     const type = preview ? window.ExtDocumentTypes.forComposer(composer) : null;
+    if (!slots.length) {
+      if (type?.typeKey === 'music.playlist' && !root.querySelector('.ExtMusic-missingList')) {
+        const notice = document.createElement('p');
+        notice.className = 'ExtMusic-missingList';
+        notice.setAttribute('role', 'status');
+        notice.textContent = '请在正文中插入曲目列表，输入 {{曲 即可选择。';
+        root.prepend(notice);
+      }
+      return null;
+    }
+    const node = slots[0];
+    const source = tracklistSource(context);
     if (!source && type?.editorKey !== 'music') {
       if (node.textContent !== '{{music.tracklist}}') {
         cards.delete(node);
@@ -380,15 +407,35 @@
       }
       return null;
     }
-    const formatted = readFormattedList(node);
-    if (!preview && !formatted) return null;
-    const tracks = formatted?.tracks ?? [];
+    const limit = type?.trackLimit ?? 40;
+    const formatted = slots.length > 1 ? { error: '请只保留一个曲目列表。' } : readFormattedList(node, limit);
+    if (formatted.error) {
+      if (!preview) return null;
+      cards.delete(node);
+      if (formatted.list) formatted.list.hidden = false;
+      node.setAttribute('role', 'status');
+      node.textContent = formatted.error;
+      if (formatted.n && composer?.editor) {
+        const source = composer.fields.content();
+        const line = window.ExtMusicTracklist.lineNumber(source, formatted.n);
+        if (line) {
+          const jump = document.createElement('button');
+          jump.className = 'Button Button--link';
+          jump.type = 'button';
+          jump.textContent = '定位';
+          jump.onclick = () => window.ExtEditorCompletion.focusLine(composer, line, source);
+          node.append(jump);
+        }
+      }
+      return formatted.list;
+    }
+    node.removeAttribute('role');
+    const tracks = formatted.tracks;
     const kind = type ? (type.typeKey === 'music.playlist' ? 'playlist' : undefined) : source?.kind;
-    const props = preview ? { key: 'draft:' + JSON.stringify(tracks), tracks, kind } : source;
+    const props = preview ? { key: 'draft:' + JSON.stringify(tracks), tracks, kind, limit } : source;
     attach(node, { ...props, preview: Boolean(preview), label: '曲目' });
-    if (formatted) formatted.list.hidden = true;
-
-    return formatted?.list;
+    formatted.list.hidden = true;
+    return formatted.list;
   }
 
   document.addEventListener('ext:render-content', ({ detail }) => {

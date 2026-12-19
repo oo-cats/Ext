@@ -1,7 +1,13 @@
 .ExtLua {
   .ExtAdmin-subnav { margin: 0; }
   .ExtAdmin-panel { min-inline-size: 0; }
-  .ExtLua-rowBody { min-inline-size: 0; }
+  .ExtLua-rowBody { flex: 1 1 12rem; min-inline-size: 0; overflow-wrap: anywhere; }
+  .ExtAdmin-row > .ExtAdmin-toolbar {
+    margin-inline-start: auto;
+    justify-content: flex-end;
+    max-inline-size: 100%;
+    > select.FormControl { width: auto; max-inline-size: 100%; }
+  }
   .ExtLua-rowBody > .ExtAdmin-meta { margin-block-start: .25rem; }
   .ExtLua-targets { max-inline-size: 32rem; }
 
@@ -11,7 +17,7 @@
     min-width: 0;
     margin: 0;
 
-    .FormControl { width: 100%; }
+    .FormControl { width: 100%; min-inline-size: 0; max-inline-size: 100%; }
   }
 
   .ExtLua-label { font-weight: 600; }

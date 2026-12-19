@@ -1,0 +1,16 @@
+.ExtProof {
+  margin-bottom: 1.3rem;
+  padding: 16px;
+  border: 1px solid var(--book-line);
+  border-radius: 10px;
+}
+.ExtProof .ExtBook-sample { max-height: 54vh; }
+.ExtProof .Post-body { padding: 16px 8px; }
+.ExtProof .ExtBook-actions small { flex: 1 1 8rem; }
+.ExtProof .ExtBook-actions .ExtBook-check { min-height: 38px; }
+.ExtProof .ExtBook-actions label { max-width: 100%; }
+@media (max-width: 767px) {
+  .ExtProof { padding: 12px; }
+  .ExtProof .ExtBook-actions h2 { flex-basis: 100%; }
+  .ExtProof .ExtBook-actions .Button { min-height: 40px; flex-basis: auto; }
+}

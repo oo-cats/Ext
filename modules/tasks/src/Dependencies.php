@@ -15,26 +15,24 @@ final readonly class Dependencies
 {
     private const DEFINITIONS = ['task', 'achievement', GraduatedCount::DEPENDENCY];
 
-    public function __construct(private ConnectionInterface $db, private \Local\Ext\Canvas\Board $canvas) {}
+    public function __construct(private ConnectionInterface $db, private \Local\Ext\Canvas\Board $canvas, private Registry $registry) {}
 
     public function lock(): void
     {
         $this->db->table('ext_task_graph_control')->where('id', 1)->lockForUpdate()->first();
     }
 
-    public function publish(User $actor, string $id, int $revision, array $draft): void
+    public function publish(User $actor, string $id, int $revision, array $draft, string $effectiveAt): void
     {
         $table = $this->db->table('ext_task_dependencies');
         if ($draft['mode'] === 'award') {
             (clone $table)->where('definition_id', $id)->delete();
         }
-        if (isset($draft['participation'])) {
-            foreach (PostRechecks::sources($draft['condition']) as $source) {
-                (clone $table)->insertOrIgnore(['definition_id' => $id, 'definition_revision' => $revision,
-                    'source_kind' => PostRechecks::SOURCE, 'source_id' => $source]);
+        $targets = [];
+        foreach ($this->registry->schedule($draft['condition'])['sources'] as [$kind, $source]) {
+            if ($kind === PostRechecks::SOURCE && $draft['mode'] === 'award' && !$draft['autoEvaluate']) {
+                continue;
             }
-        }
-        foreach (DomainCondition::sources($draft['condition']) as [$kind, $source]) {
             $internal = in_array($kind, self::DEFINITIONS, true);
             if ($kind === 'canvas') {
                 try {
@@ -43,11 +41,16 @@ final readonly class Dependencies
                 } catch (ApiError) {
                     $valid = false;
                 }
-            } elseif ($kind === 'wiki') {
+            } elseif (in_array($kind, ['wiki', 'wiki_body'], true)) {
                 $valid = WikiPost::browsableDiscussions($actor)->whereKey($source)->exists();
-            } else {
+            } elseif ($internal) {
                 $valid = $this->db->table('ext_task_definitions')->where('mode', $kind === 'task' ? 'claim' : 'award')
                     ->whereNotNull('published_revision')->where('id', $source)->exists();
+            } else {
+                $valid = is_string($kind) && preg_match('/^[a-z][a-z0-9_]{0,11}$/D', $kind) && ctype_digit((string) $source);
+            }
+            if ($internal) {
+                $targets[] = $source;
             }
             if (!$valid || ($internal && $source === $id)) {
                 throw new ApiError('invalid_condition_source');
@@ -56,11 +59,9 @@ final readonly class Dependencies
                 'definition_id' => $id, 'definition_revision' => $revision, 'source_kind' => $kind, 'source_id' => $source,
             ]);
         }
-        $edges = [];
-        foreach ($table->whereIn('source_kind', self::DEFINITIONS)->get(['definition_id', 'source_id']) as $edge) {
-            $edges[$edge->definition_id][] = $edge->source_id;
+        if ($targets) {
+            $this->checkDependencies($id, $targets, $effectiveAt);
         }
-        self::ensureAcyclic($edges, 'condition_cycle');
 
         if ($draft['mode'] !== 'award') {
             return;
@@ -84,6 +85,43 @@ final readonly class Dependencies
             }
         }
         self::ensureAcyclic($edges, 'display_cycle');
+    }
+
+    // Keep old edges for replay. Check only revisions that can coexist with this publication.
+    private function checkDependencies(string $id, array $targets, string $from): void
+    {
+        $rows = $this->db->table('ext_task_definitions as d')
+            ->join('ext_task_revisions as r', 'r.definition_id', '=', 'd.id')->where('d.id', '<>', $id)
+            ->where('r.revision', '>=', static fn ($q) => $q->from('ext_task_revisions as x')
+                ->select('x.revision')->whereColumn('x.definition_id', 'd.id')
+                ->where(fn ($active) => $active->whereNull('x.effective_at')->orWhere('x.effective_at', '<=', $from))
+                ->orderByDesc('x.revision')->limit(1))
+            ->leftJoin('ext_task_dependencies as e', static fn ($join) => $join->on('e.definition_id', '=', 'r.definition_id')
+                ->on('e.definition_revision', '=', 'r.revision')->whereIn('e.source_kind', self::DEFINITIONS))
+            ->get(['r.definition_id', 'r.revision', 'r.effective_at', 'e.source_id']);
+
+        $changes = [];
+        foreach ($rows as $row) {
+            $at = max($from, $row->effective_at ?? $from);
+            $changes[$at][$row->definition_id][$row->revision] ??= [];
+            if ($row->source_id !== null) {
+                $changes[$at][$row->definition_id][$row->revision][] = $row->source_id;
+            }
+        }
+        ksort($changes);
+        $edges = [$id => $targets];
+        $active = [];
+        foreach ($changes as $nodes) {
+            // Switch all revisions at the same instant together, including removals of the last edge.
+            foreach ($nodes as $node => $versions) {
+                $revision = max(array_keys($versions));
+                if ($revision > ($active[$node] ?? 0)) {
+                    $active[$node] = $revision;
+                    $edges[$node] = $versions[$revision];
+                }
+            }
+            self::ensureAcyclic($edges, 'condition_cycle');
+        }
     }
 
     /** @param array<string, list<string>> $edges */

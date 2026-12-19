@@ -1,32 +1,38 @@
 (() => {
   'use strict';
 
-  window.ExtCommunity.createPagedList = (fetchPage, isCurrent) => {
+  // Cursor pages can overlap when a row changes while the reader is browsing.
+  function createPageRows() {
     const positions = new Map();
-    let request = null;
-
-    function merge(items, replace) {
-      if (replace || list.items === null) {
-        list.items = [];
-        positions.clear();
-      }
-      for (const item of items) {
-        const id = item.id;
-        const position = positions.get(id) ?? list.items.length;
-        positions.set(id, position);
-        list.items[position] = item;
-      }
-    }
-
-    const list = {
+    return {
       items: null,
+      find(id) { return this.items?.[positions.get(id)]; },
+      merge(items, replace = false) {
+        if (replace || this.items === null) {
+          this.items = [];
+          positions.clear();
+        }
+        for (const item of items) {
+          const id = item.id;
+          const position = positions.get(id) ?? this.items.length;
+          positions.set(id, position);
+          this.items[position] = item;
+        }
+      },
+    };
+  }
+
+  window.ExtCommunity.createPageRows = createPageRows;
+  window.ExtCommunity.createPagedList = (fetchPage, isCurrent) => {
+    let request = null;
+    const list = {
+      ...createPageRows(),
       nextCursor: null,
       failure: null,
       get busy() { return request !== null; },
-      find(id) { return list.items?.[positions.get(id)]; },
       replace(items, nextCursor = list.nextCursor) {
         request = null;
-        merge(items, true);
+        list.merge(items, true);
         list.nextCursor = nextCursor;
       },
       async load(cursor = null) {
@@ -37,7 +43,7 @@
         try {
           const response = await fetchPage(cursor);
           if (!accepts()) return;
-          merge(response.data, cursor === null);
+          list.merge(response.data, cursor === null);
           list.nextCursor = response.meta?.nextCursor ?? null;
           return response;
         } catch (error) {

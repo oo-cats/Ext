@@ -21,6 +21,7 @@ final class ProfileDocument
     private const PUBLIC_PAGES = ['posts', 'discussions', 'likes', 'mentions'];
     private const OWNER_PAGES = ['settings', 'security'];
     private const DEFAULT_FRAME = ['kind' => 'flarum', 'publicLinks' => self::PUBLIC_LINKS];
+    private const ARTWORK = ['coast', 'stars'];
 
     public static function defaults(): array
     {
@@ -132,7 +133,7 @@ final class ProfileDocument
         }
         if (isset($input['appearance'])) {
             $appearance = Input::object($input['appearance'], 'appearance');
-            Input::fields($appearance, ['radius', 'gap', 'hero', 'background']);
+            Input::fields($appearance, ['radius', 'gap', 'hero', 'background', 'coverArt']);
             $profile['appearance'] = [];
             if (array_key_exists('radius', $appearance)) {
                 $profile['appearance']['radius'] = Input::integer($appearance['radius'], 'appearance/radius', 0, 24);
@@ -143,11 +144,22 @@ final class ProfileDocument
             if (isset($appearance['hero'])) {
                 $profile['appearance']['hero'] = self::hero($appearance['hero']);
             }
+            if (isset($appearance['coverArt'])) {
+                if ($profile['cover'] !== null) {
+                    Input::bad('appearance/coverArt');
+                }
+                $profile['appearance']['coverArt'] = Input::option($appearance['coverArt'], 'appearance/coverArt', self::ARTWORK);
+            }
             if (array_key_exists('background', $appearance)) {
                 $path = 'appearance/background';
                 $background = Input::object($appearance['background'], $path);
-                Input::fields($background, ['imageId'], ['imageId']);
-                $profile['appearance']['background'] = ['imageId' => self::file($background['imageId'], $path.'/imageId')];
+                if (array_key_exists('art', $background)) {
+                    Input::fields($background, ['art']);
+                    $profile['appearance']['background'] = ['art' => Input::option($background['art'], $path.'/art', self::ARTWORK)];
+                } else {
+                    Input::fields($background, ['imageId'], ['imageId']);
+                    $profile['appearance']['background'] = ['imageId' => self::file($background['imageId'], $path.'/imageId')];
+                }
             }
         }
 
@@ -158,6 +170,10 @@ final class ProfileDocument
     {
         $path = 'appearance/hero';
         $hero = Input::object($value, $path);
+        if (($hero['mode'] ?? null) === 'art') {
+            Input::fields($hero, ['mode', 'art'], ['art']);
+            return ['mode' => 'art', 'art' => Input::option($hero['art'], $path.'/art', self::ARTWORK)];
+        }
         Input::fields($hero, ['mode', 'color', 'imageId', 'focus'], ['mode']);
         $mode = Input::option($hero['mode'], $path.'/mode', ['palette', 'color', 'image']);
         $result = ['mode' => $mode];
@@ -322,6 +338,7 @@ final class ProfileDocument
     {
         if ($profile['frame']['kind'] === 'flarum') {
             $profile['cover'] = null;
+            unset($profile['appearance']['coverArt']);
         } else {
             unset($profile['appearance']['hero']);
         }

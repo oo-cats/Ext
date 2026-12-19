@@ -36,7 +36,7 @@
   border-bottom: 1px solid var(--canvas-line);
 }
 
-.ExtCanvas-bannerActions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.ExtCanvas-bannerActions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
 .ExtCanvas-bannerActions .Button { white-space: nowrap; }
 .ExtCanvas-banner .Button, .ExtCanvasEditor .Button { font-size: 12px; border-radius: 6px; }
 
@@ -54,7 +54,6 @@
   border-top: 1px solid var(--canvas-line);
   border-bottom: 0;
 }
-.ExtCanvas-home .ExtCanvas-bannerActions { flex-wrap: wrap; }
 .ExtCanvas-danmakuForm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .ExtCanvas-bannerBar > .ExtCanvas-danmakuForm { flex: 1 1 auto; }
 .ExtCanvas-danmakuForm .ExtCanvas-danmakuInput { width: 18rem; min-width: 0; max-width: 100%; }
@@ -182,7 +181,7 @@
   user-select: text;
 }
 .ExtCanvas-danmakuActions {
-  grid-area: 1 / 2 / 3 / 3;
+  grid-area: ~"1 / 2 / 3 / 3";
   align-self: center;
   display: flex;
   align-items: center;
@@ -212,6 +211,7 @@ button.ExtCanvas-danmakuLike:focus-visible { outline: 2px solid var(--primary-co
 .ExtCanvas-danmakuLike[aria-disabled="true"] { opacity: .6; cursor: progress; }
 
 .ExtCanvasEditor {
+  box-sizing: border-box;
   width: 100%;
   max-width: 1600px;
   margin: 0 auto;
@@ -333,8 +333,21 @@ button.ExtCanvas-danmakuLike:focus-visible { outline: 2px solid var(--primary-co
 .ExtCanvas-libraryHeader { justify-content: space-between; border-bottom: 1px solid var(--canvas-line); }
 .ExtCanvas-libraryHeader h2 { margin: 0; font-size: 17px; }
 .ExtCanvas-librarySearch input { flex: 1; min-width: 0; }
+.ExtCanvas-librarySearch .ExtAttachmentPicker-folder { flex: 0 1 35%; }
 .ExtCanvas-librarySearch .FormControl, .ExtCanvas-librarySearch .Button { min-height: 40px; }
 .ExtCanvas-libraryBody { min-height: 0; padding: 4px 16px 16px; overflow: auto; overscroll-behavior: contain; }
+.ExtCanvas-roster { width: 500px; }
+.ExtCanvas-roster h2 { flex: 1; }
+.ExtCanvas-roster h3 { margin: 14px 0 4px; font-size: 14px; }
+.ExtCanvas-roster ul { padding: 0; margin: 0; list-style: none; }
+.ExtCanvas-member, .ExtCanvas-memberActions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ExtCanvas-member { padding: 10px 0; }
+.ExtCanvas-member + .ExtCanvas-member { border-top: 1px solid var(--canvas-line); }
+.ExtCanvas-memberInfo { display: grid; gap: 3px; flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
+.ExtCanvas-memberInfo small { color: var(--canvas-muted); }
+.ExtCanvas-memberActions { justify-content: flex-end; }
+.ExtCanvas-memberActions select { width: auto; max-width: 100%; }
+.ExtCanvas-roster .Button, .ExtCanvas-roster .FormControl { min-height: 40px; }
 .ExtCanvas-libraryGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
 .ExtCanvas-libraryGrid li { min-width: 0; }
 .ExtCanvas-libraryTile {
@@ -406,22 +419,28 @@ button.ExtCanvas-danmakuLike:focus-visible { outline: 2px solid var(--primary-co
   .ExtCanvasEditor-header { gap: 4px; }
   .ExtCanvasEditor-header h1 { font-size: 17px; }
   .ExtCanvasEditor-note { flex-basis: 100%; }
-  .ExtCanvasEditor-back { flex-basis: 36px; }
+  .ExtCanvasEditor-back { flex-basis: 44px; height: 44px; }
+  .ExtCanvasEditor .ExtCanvas-tool, .ExtCanvas-canvasMenu .Dropdown-toggle,
+  .ExtCanvasEditor-tools input[type="color"] { min-width: 44px; min-height: 44px; }
+  .ExtCanvasEditor-commands .Button, .ExtCanvasEditor-tools :is(input, select, .Button),
+  .ExtCanvas-zoomValue { min-height: 44px; }
   .ExtCanvas-commandBar { padding: 6px; }
   .ExtCanvas-libraryHeader, .ExtCanvas-librarySearch { padding: 8px 12px; }
   .ExtCanvas-libraryBody { padding-right: 12px; padding-left: 12px; }
-  .ExtCanvas-libraryHeader .ExtCanvas-tool, .ExtCanvas-librarySearch .Button, .ExtCanvas-libraryBody > .Button { min-height: 44px; }
+  .ExtCanvas-memberActions { flex: 1 1 100%; }
+  .ExtCanvas-memberActions select { flex: 1 1 124px; }
+  .ExtCanvas-roster .Button, .ExtCanvas-roster .FormControl { min-height: 44px; }
+  .ExtCanvas-librarySearch .Button, .ExtCanvas-libraryBody > .Button { min-height: 44px; }
   .ExtCanvas-desk { display: flex; flex-direction: column; }
   .ExtCanvas-viewport { order: -1; height: 45vw; min-height: 165px; max-height: 340px; padding: 8px; }
   .ExtCanvas-toolRail { flex-direction: row; flex-wrap: wrap; gap: 2px; border: 0; border-bottom: 1px solid var(--canvas-line); justify-content: center; padding: 4px; }
-  .ExtCanvas-toolRail .ExtCanvas-tool { width: 44px; height: 44px; }
   .ExtCanvas-shapeTool .Dropdown-menu { top: auto; bottom: 100%; left: 0; margin-left: 0; }
   .ExtCanvas-inspector { height: auto; min-height: 0; max-height: none; border-left: 0; padding: 4px; }
-  .ExtCanvas-layerHandle { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 42px; text-align: left; }
+  .ExtCanvas-layerHeader h2 { display: none; }
+  .ExtCanvas-layerHandle { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; min-height: 44px; text-align: start; }
   .ExtCanvas-layerHandle i:last-child { margin-left: auto; }
-  .ExtCanvas-layerActions .ExtCanvas-tool, .ExtCanvas-layerActionList .Button { min-height: 44px; }
-  .ExtCanvas-layerActions .ExtCanvas-tool { min-width: 44px; }
-  .ExtCanvas-inspector[data-open="false"] .ExtCanvas-layerPanel { display: none; }
-  .ExtCanvas-layerPanel { max-height: 45vh; }
+  .ExtCanvas-layerActionList .Button { min-height: 44px; }
+  .ExtCanvas-inspector[data-open="false"] .ExtCanvas-layerRows { display: none; }
+  .ExtCanvas-layerPanel { padding: 0; max-height: 45vh; }
 }
 .ExtCanvas-ownLayer .ExtCanvas-currentLayer { color: var(--primary-color); }

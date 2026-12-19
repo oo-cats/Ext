@@ -12,7 +12,7 @@ final class EntryPolicy extends AbstractPolicy
 {
     public function edit(User $actor, Post $post): ?string
     {
-        if ($actor->isGuest() || !WikiPost::isWikiPost($post) || $post->hidden_at !== null) {
+        if ($actor->isGuest() || !WikiPost::isCollaborativePost($post) || $post->hidden_at !== null) {
             return null;
         }
 

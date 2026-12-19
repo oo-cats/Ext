@@ -18,21 +18,36 @@
     return records.get(state.root) === state && state.mount.isConnected && viewer() === state.viewer;
   }
 
-  function currentStatus(state) {
-    return state.changes && Object.hasOwn(state.changes, 'status') ? state.changes.status : state.value.status;
+  function statusChoices(state, text, selected) {
+    return m('.ExtWiki-collection-status', { role: 'group', 'aria-label': text[0] },
+      choices.map((choice, index) => {
+        const checked = selected === choice;
+        const label = text[index + 1];
+        return m('button.ExtWiki-collection-choice[type=button]', {
+          key: choice, 'aria-pressed': String(checked), 'aria-disabled': state.changes ? 'true' : undefined,
+          title: checked ? '再次点击清除状态' : label,
+          onclick: () => save(state, { status: checked ? null : choice }),
+        }, label);
+      }));
   }
 
   function draw(state) {
     const { preview, value, error, changes, announcement } = state;
+    if (value?.enabled === false) {
+      state.node.hidden = true;
+      m.render(state.mount, null);
+      return;
+    }
     let controls;
     if (preview) {
-      controls = m('span.ExtWiki-collection-note', '发布后，成员可在这里管理自己的收藏。');
+      const action = state.kind ? '收藏并记录' + labels[state.kind][0] : '收藏此条目';
+      controls = m('span.ExtWiki-collection-note', '发布后可' + action + '。');
     } else if (state.viewer === null) {
       controls = [
-        m('span.ExtWiki-collection-note', '登录后可管理个人收藏。'),
+        m('span.ExtWiki-collection-label', state.kind ? labels[state.kind][0] : '个人收藏'),
         m('button.Button.Button--link.ExtWiki-collection-login[type=button]', {
           onclick: () => app.modal.show(() => flarum.reg.asyncModuleImport('flarum/forum/components/LogInModal')),
-        }, '登录'),
+        }, state.kind ? '登录后记录' : '登录后收藏'),
       ];
     } else if (error === 'unavailable') {
       controls = m('span.ExtWiki-collection-note[role=status]', '此条目暂不可收藏。');
@@ -45,28 +60,28 @@
       controls = m('span.ExtWiki-collection-note[role=status]', '正在加载个人收藏…');
     } else {
       const text = labels[value.kind];
+      const { status, favorite } = { ...value, ...changes };
       controls = [
-        text ? m('label.ExtWiki-collection-status', [
-          m('span', text[0]),
-          m('select.FormControl', {
-            value: currentStatus(state) ?? '',
-            'aria-disabled': changes ? 'true' : undefined,
-            onchange: event => {
-              if (state.changes) event.currentTarget.value = currentStatus(state) ?? '';
-              else save(state, { status: event.currentTarget.value || null });
-            },
-          }, [m('option', { value: '' }, value.status ? '清除状态' : '未设置'),
-            ...choices.map((choice, index) => m('option', { value: choice }, text[index + 1]))]),
-        ]) : null,
+        m('span.ExtWiki-collection-label', [
+          text ? text[0] : '个人收藏',
+          m('span.ExtWiki-collection-privacy', { title: '默认仅自己可见' }, [
+            m('i.fas.fa-lock', { 'aria-hidden': 'true' }),
+            m('span.sr-only', '默认仅自己可见'),
+          ]),
+        ]),
+        text ? statusChoices(state, text, status) : null,
+        value.episodes ? window.ExtWikiLibrary.episode(value, !!changes, value => save(state, { episode: value })) : null,
+        value.hasPreviousStatus ? m('button.Button.Button--link[type=button]', {
+          disabled: !!changes, onclick: () => save(state, { status: null }),
+        }, '清除旧状态') : null,
         m('button.Button.ExtWiki-collection-favorite[type=button]', {
-          'aria-pressed': String(value.favorite), 'aria-disabled': changes ? 'true' : undefined,
+          'aria-pressed': String(favorite), 'aria-disabled': changes ? 'true' : undefined,
           onclick: () => save(state, { favorite: !value.favorite }),
-        }, [m('i', { className: `${value.favorite ? 'fas' : 'far'} fa-heart`, 'aria-hidden': 'true' }), '喜爱']),
-        m('span.ExtWiki-collection-privacy', '仅自己可见'),
+        }, [m('i', { className: `${favorite ? 'fas' : 'far'} fa-heart`, 'aria-hidden': 'true' }), '喜爱']),
         m('span.sr-only[role=status]', changes ? '正在保存…' : announcement),
       ];
     }
-    m.render(state.mount, m('section.ExtWiki-collection', { 'aria-label': '个人收藏' }, controls));
+    m.render(state.mount, m('section.ExtWiki-collection', { 'aria-label': '个人收藏', 'aria-busy': String(!!changes || !!state.loading) }, controls));
   }
 
   async function load(state) {
@@ -75,7 +90,8 @@
     state.error = false;
     draw(state);
     try {
-      state.value = await request(state.entry, 'GET');
+      const first = window.ExtWikiLibrary.initial(state.entry, 'collection');
+      state.value = first ? (await first ?? { enabled: false }) : await request(state.entry, 'GET');
     } catch (error) {
       state.error = unavailable(error) ? 'unavailable' : 'retry';
     } finally {
@@ -93,7 +109,7 @@
       state.value = await request(state.entry, 'PATCH', changes);
       state.announcement = Object.hasOwn(changes, 'status')
         ? (state.value.status === null ? '已清除状态' : '状态已更新')
-        : (state.value.favorite ? '已标记喜爱' : '已取消喜爱');
+        : Object.hasOwn(changes, 'episode') ? '进度已更新' : (state.value.favorite ? '已标记喜爱' : '已取消喜爱');
     } catch (error) {
       if (unavailable(error)) {
         state.value = null;
@@ -105,32 +121,22 @@
     }
   }
 
-  function render(root, { entry, isWiki, preview }) {
-    let state = records.get(root);
-    if (isWiki && (entry || preview)) {
-      const markers = [...root.querySelectorAll('.ExtWiki-component[data-component="collection"]')];
-      const [anchor] = markers;
-      for (const marker of markers) marker.hidden = marker !== anchor;
-      if (!preview || anchor) {
-        const actor = preview ? null : viewer();
-        const known = state && state.entry === entry && state.viewer === actor && state.preview === !!preview;
-        if (!known) {
-          reset(root, state);
-          state = { root, entry, viewer: actor, preview: !!preview, mount: document.createElement('div') };
-          records.set(root, state);
-        }
-        if (state.mount.parentNode !== (anchor ?? root)) {
-          if (anchor) anchor.replaceChildren(state.mount);
-          else root.prepend(state.mount);
-        }
-        if (!known) {
-          if (actor === null) draw(state);
-          else load(state);
-        }
-        return;
-      }
-    }
-    reset(root, state);
+  function render(root, { entry, preview, anchor }) {
+    const previous = records.get(root);
+    if (!anchor || (!entry && !preview)) return reset(root, previous);
+
+    const { node, kind } = anchor;
+    const actor = preview ? null : viewer();
+    if (previous && previous.entry === entry && previous.viewer === actor && previous.preview === !!preview
+      && previous.kind === kind && previous.mount.parentNode === node) return;
+
+    reset(root, previous);
+    const state = { root, entry, node, kind, viewer: actor, preview: !!preview, mount: document.createElement('div') };
+    records.set(root, state);
+    node.hidden = false;
+    node.replaceChildren(state.mount);
+    if (actor === null) draw(state);
+    else load(state);
   }
 
   function reset(root, state) {

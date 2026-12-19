@@ -26,7 +26,12 @@ final readonly class Writes
             return;
         }
         if (is_array($tags) && $tags !== []) {
-            $this->prepare($event->discussion, $this->rules->resolve(Rules::tagIds(array_column($tags, 'id'))));
+            $type = $this->rules->resolve(Rules::tagIds(array_column($tags, 'id')));
+            if ($type && is_subclass_of($type['provider'], TransactionalDocument::class)
+                && !isset($event->data['attributes']['extDocumentSelection'])) {
+                Input::bad('extDocumentSelection', 'document_selection_required');
+            }
+            $this->prepare($event->discussion, $type);
         }
         $this->expect($event->discussion, $event->data['attributes']['extDocumentSelection'] ?? null);
     }
@@ -38,32 +43,23 @@ final readonly class Writes
         return $endpoint->action(function (Context $context) use ($native) {
             $body = $context->body()['data'] ?? [];
             $attributes = $body['attributes'] ?? [];
-            $reserved = [];
-            foreach ($this->types->definitions('documents') as $definition) {
-                if (isset($definition['nativeField'])) {
-                    $reserved[$definition['nativeField']] = true;
-                }
-            }
-            if (empty($body['relationships']['tags']['data']) && !array_intersect_key($attributes, $reserved + [
-                'extDocumentFields' => true, 'extDocumentSelection' => true,
-            ])) {
+            $tags = $body['relationships']['tags']['data'] ?? [];
+            if (!$tags && !isset($attributes['extDocumentFields']) && !isset($attributes['extDocumentSelection'])) {
                 return $native->process($context);
             }
 
-            $tags = $body['relationships']['tags']['data'] ?? [];
-
-            return $this->db->transaction(function () use ($native, $context, $attributes, $reserved, $tags) {
+            return $this->db->transaction(function () use ($native, $context, $attributes, $tags) {
+                $fields = Input::object($attributes['extDocumentFields'] ?? [], 'extDocumentFields');
                 $selection = $attributes['extDocumentSelection'] ?? null;
                 if (is_string($selection) && preg_match('/^([a-z][a-z0-9_.-]*)@([1-9][0-9]{0,9})$/D', $selection, $match)
                     && ($selected = $this->types->type($match[1], (int) $match[2]))
                     && is_subclass_of($selected['provider'], TransactionalDocument::class)) {
-                    if (array_intersect_key($attributes, $reserved) !== []) {
-                        Input::bad('extDocumentFields');
-                    }
                     $provider = $this->types->provider($selected);
-
-                    return $provider->create($context, Input::object($attributes['extDocumentFields'] ?? [], 'extDocumentFields'),
-                        function () use ($native, $context, $selection, $tags, $attributes): Discussion {
+                    $created = false;
+                    return $provider->create($context, $fields,
+                        function () use ($native, $context, $selection, $tags, $attributes, &$created): Discussion {
+                            if ($created) throw new ApiError('document_publication_failed');
+                            $created = true;
                             $discussion = $native->process($context);
                             if (!$discussion instanceof Discussion) {
                                 throw new ApiError('document_publication_failed');
@@ -80,19 +76,8 @@ final readonly class Writes
                 }
                 $this->expect($discussion, $attributes['extDocumentSelection'] ?? null);
                 $type = $this->storedType($discussion);
-                $field = $type['nativeField'] ?? null;
-                $provided = array_intersect_key($attributes, $reserved);
-                foreach ($provided as $name => $value) {
-                    if ($name !== $field || array_key_exists('extDocumentFields', $attributes)) {
-                        Input::bad($name);
-                    }
-                }
-                $values = $attributes['extDocumentFields'] ?? [];
-                if ($provided !== []) {
-                    $values = isset($type['nativeKey']) ? [$type['nativeKey'] => $provided[$field]] : $provided[$field];
-                }
                 $media = $this->templateMedia($discussion, $tags, $attributes);
-                $this->save($discussion, $context->getActor(), $type, Input::object($values, 'extDocumentFields'), $media);
+                $this->save($discussion, $context->getActor(), $type, $fields, $media);
                 $this->adopt($discussion, $media);
 
                 return $discussion;
@@ -118,8 +103,8 @@ final readonly class Writes
     {
         $discussion->ext_document_type = $type['typeKey'] ?? null;
         $discussion->ext_document_version = $type['typeVersion'] ?? null;
-        if ($type !== null) {
-            $this->types->provider($type)->prepare($discussion, $type);
+        if ($type !== null && is_subclass_of($type['provider'], GuardsCreation::class)) {
+            $this->types->provider($type)->assertCreating();
         }
     }
 
@@ -144,7 +129,9 @@ final readonly class Writes
     private function save(Discussion $discussion, User $actor, ?array $type, array $fields, array $templateMedia): void
     {
         if ($type !== null) {
-            $this->types->provider($type)->save($discussion, $actor, $fields, $type, $templateMedia);
+            $provider = $this->types->provider($type);
+            if (!$provider instanceof Document) Input::bad('extDocumentSelection', 'document_selection_required');
+            $provider->save($discussion, $actor, $fields, $type, $templateMedia);
         } elseif ($fields !== []) {
             Input::bad('extDocumentFields');
         }

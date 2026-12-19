@@ -1,0 +1,226 @@
+/* Public pages own the outer surface. Workspaces and member pages opt in
+   independently, even when they contain the same components. */
+body.ExtSummer {
+  #content:has(> .ExtPage, > .ExtEditions, > .NotificationsPage, > .IndexPage, > .PostsPage, > .TagsPage, > .DiscussionPage) {
+    background-color: var(--ext-bg);
+    display: flow-root;
+    min-height: calc(100svh - var(--header-height));
+  }
+  #content:has(> .ExtPage, > .ExtEditions, > .NotificationsPage, > .PostsPage, > .TagsPage, > .IndexPage):not(:has(> .ExtSummerAll)) {
+    background-image: linear-gradient(to bottom, color-mix(in srgb, var(--ext-bg) 76%, transparent), var(--ext-bg) 260px), var(--ext-wall);
+    background-size: 100% 100%, ~"max(100%, 820px)" auto;
+    background-position: center top;
+    background-repeat: no-repeat;
+  }
+
+  #content > :is(.ExtPage, .NotificationsPage) {
+    .ExtSummer-panel();
+    width: calc(100% - 2 * var(--ext-gutter));
+    margin: 24px auto 52px;
+    padding: 24px 28px;
+    overflow-wrap: anywhere;
+  }
+  #content > .ExtWiki-page { --ext-page-max-width: 1170px; }
+  .ExtPage-tabs > a[aria-current=page] { --ext-page-accent: var(--ext-accent); color: var(--ext-accent); }
+  #content > .NotificationsPage { max-width: 64rem; padding: 0; }
+  .NotificationsPage .HeaderList { border-radius: inherit; }
+
+  /* IndexSidebar and PageStructure are shared by tags and both search pages. */
+  :is(.IndexPage, .TagsPage, .PostsPage) {
+    .Page-container {
+      display: grid;
+      align-items: start;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0 22px;
+      padding-block-start: 18px;
+    }
+    .Page-sidebar { display: contents; }
+    .Page-content {
+      .ExtSummer-panel();
+      min-width: 0;
+      margin: 0;
+      padding: 16px 22px 12px;
+    }
+    .Page-hero:not(:has(.ExtCanvas-banner)) .WelcomeHero { display: none; }
+  }
+  .ExtSummer-tabs { display: none; }
+  .Page-hero > :is(.TagHero, .DiscussionHero) {
+    overflow-wrap: anywhere;
+    h1 { font-size: clamp(18px, 2vw, 24px); font-weight: 650; }
+  }
+  .IndexPage-nav { min-width: 0; }
+  .ExtWiki-selection { grid-column: 1; grid-row: 3; margin-top: 18px; }
+  .TagsPage {
+    .TagTiles {
+      gap: 12px;
+      margin: 12px 0;
+      grid-template-columns: repeat(auto-fit, minmax(~"min(100%, 280px)", 1fr));
+      > .TagTile {
+        height: auto;
+        min-height: 138px;
+        border-radius: 12px;
+        overflow-wrap: anywhere;
+      }
+    }
+    .TagTile:not(.colored) { background: var(--ext-soft); }
+    .TagTile-info { gap: 8px; overflow: visible; }
+    .TagTile-name { color: inherit; font-size: 17px; }
+    .TagTile-description, .TagTile-lastPostedDiscussion { opacity: 1; }
+    .TagTile-description:empty, .TagTile-children:empty { display: none; }
+    .TagTile-children { line-height: 1.9; }
+    .TagCloud { margin: 12px 0 0; line-height: 2; text-align: start; }
+  }
+
+  .DiscussionPage > .Page-main > .Page-container {
+    > .Page-content {
+      .ExtSummer-panel();
+      padding-inline: 24px;
+      margin-top: 22px;
+      min-width: 0;
+    }
+    > .Page-sidebar { min-width: 0; }
+  }
+
+  /* For a member-defined palette or background the profile supplies the
+     surfaces. Use the same defaults for live content and the editor preview. */
+  .ExtProfileTheme:not([data-palette="custom"], [data-profile-background]) {
+    --ext-profile-frame-radius: var(--ext-profile-radius, 14px);
+    background-color: var(--ext-bg);
+    :is(.Page-content, .UserPage-nav .Dropdown-menu, .ExtProfileShell-body, .ExtProfileShell-nav) {
+      .ExtSummer-panel();
+      border-radius: var(--ext-profile-frame-radius);
+    }
+    .Page-content, .ExtProfileShell-body { padding: clamp(10px, 2vw, 16px); }
+  }
+  .ExtProfileNative { min-height: calc(100svh - var(--header-height)); }
+  .ExtProfile-editorPage .ExtProfile-inspectorGroup h2 { font-weight: 650; }
+}
+
+/* Portraits are optional, transparent artwork supplied by the site.
+   A missing image leaves the landscape intact. */
+body.ExtSummer .ExtSummerAll {
+  --sky: clamp(188px, 19vw, 338px);
+  --figure-size: calc(var(--sky) * 3.98);
+  --figure-y: calc(var(--sky) * -.574);
+  --figure-x: calc(72% + var(--figure-size) * .15);
+  --sea-position: center;
+  --sea-width: ~"max(100%, 1100px)";
+}
+html:not([data-theme$="-hc"]) body.ExtSummer:not(.ExtSummer-plain) .ExtSummerAll > .Page-main:not(:has(> .Page-hero .ExtCanvas-banner)) {
+  background-image: linear-gradient(transparent calc(var(--sky) - 8px), var(--ext-bg) calc(var(--sky) + 90px)), var(--ext-portrait, none), var(--ext-wall);
+  background-repeat: no-repeat;
+  background-position: center top, var(--figure-x) var(--figure-y), var(--sea-position) top;
+  background-size: 100% 100%, auto var(--figure-size), var(--sea-width) auto;
+  > .Page-hero { min-height: var(--sky); }
+}
+html[data-theme^="light"] body.ExtSummer .ExtSummerAll { --ext-portrait: var(--ext-discussion-portrait, none); }
+
+@media (min-width: 768px) {
+  body.ExtSummer {
+    .IndexPage-nav.sideNav {
+      container: discussion-nav / inline-size;
+      background: var(--ext-panel);
+      border-bottom: 1px solid var(--ext-line);
+      border-radius: var(--ext-radius) var(--ext-radius) 0 0;
+      width: 100%;
+      padding: 14px 16px;
+      overflow: visible;
+      white-space: normal;
+      &:after { display: none; }
+      > ul {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        width: auto;
+        position: static;
+        margin: 0;
+      }
+      > ul > li { width: auto; margin: 0; }
+      .App-primaryControl { order: 2; margin-inline-start: auto; }
+      .item-nav { flex: 1; min-width: 0; }
+      .Dropdown--select .Dropdown-menu {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+        > li { margin: 0; min-width: 0; }
+        > li > a {
+          gap: 4px;
+          padding: 8px;
+          border-radius: 9px;
+          font-size: 14px;
+          color: var(--ext-muted);
+          white-space: normal;
+          overflow-wrap: anywhere;
+          &:hover { color: var(--ext-accent); background: var(--ext-soft); }
+        }
+        .TagLinkButton.child { margin: 0; }
+        .TagLinkButton.child .TagIcon, .Dropdown-separator { display: none; }
+        .item-allDiscussions .Button-icon, .item-tags .Button-icon, .item-following .Button-icon { display: none; }
+        li.active > a { background: var(--ext-wash); color: var(--ext-accent); font-weight: 700; }
+      }
+      .IndexPage-newDiscussion { width: auto; padding-inline: 12px; }
+      &:has(.item-following) .Dropdown--select .Dropdown-menu > li > a { padding-inline: 4px; }
+    }
+    :is(.IndexPage, .TagsPage, .PostsPage) .Page-content { border-top-left-radius: 0; border-top-right-radius: 0; padding-top: 8px; }
+    .ExtProfileNative:not([data-palette="custom"], [data-profile-background]) .UserPage-nav .Dropdown-menu {
+      padding: 10px;
+    }
+    .ExtProfileTheme:not([data-palette="custom"]) .UserPage-nav .Dropdown-menu > li {
+      > a { border-radius: 9px; }
+      &.active > a {
+        color: var(--ext-profile-accent, var(--ext-accent));
+        background: color-mix(in srgb, currentColor 10%, transparent);
+        font-weight: 650;
+      }
+    }
+  }
+}
+@container discussion-nav (max-width: 790px) {
+  body.ExtSummer .IndexPage-nav {
+    .IndexPage-newDiscussion .Button-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+    .IndexPage-newDiscussion .Button-icon { display: inline-block; margin: 0; }
+  }
+}
+@media (min-width: 1100px) {
+  body.ExtSummer .IndexPage .Page-container:has(.ExtWiki-selection) {
+    grid-template-columns: minmax(0, 1fr) clamp(258px, 25vw, 320px);
+    grid-template-rows: auto 1fr;
+    .ExtWiki-selection { grid-column: 2; grid-row: ~"1 / 3"; margin-top: 0; }
+  }
+}
+@media (max-width: 767px) {
+  body.ExtSummer {
+    .ExtSummer-tabs {
+      display: flex;
+      align-items: center;
+      margin-bottom: 6px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--ext-line);
+      a {
+        flex: 1;
+        color: var(--ext-muted);
+        font-size: 14px;
+        padding-inline: 4px;
+        font-weight: 600;
+        &[aria-current] { background: var(--ext-wash); color: var(--ext-accent); }
+      }
+    }
+    #content > .ExtPage { margin-block: 14px 36px; padding: 16px 13px; }
+    #content > .NotificationsPage { margin-block: 14px 36px; }
+    #content > .ExtPage > h1, #content > .ExtPage > header h1, .ExtPage-header .ExtPage-heading h1 { font-size: 1.35rem; }
+    :is(.IndexPage, .PostsPage, .TagsPage) {
+      .Page-container { padding: 12px var(--ext-gutter) 0; }
+      .Page-content { padding: 10px 13px; }
+    }
+    .DiscussionPage > .Page-main > .Page-container > .Page-content { padding-inline: 12px; margin-top: 12px; }
+  }
+  body.ExtSummer .ExtSummerAll {
+    --sky: clamp(156px, 42vw, 218px);
+    --sea-width: calc(var(--sky) * 5);
+    --sea-position: 60%;
+    --figure-size: calc(var(--sky) * 3.13);
+    --figure-y: calc(var(--sky) * -.43);
+    --figure-x: calc(76% + var(--figure-size) * .18);
+  }
+}

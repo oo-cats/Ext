@@ -7,6 +7,7 @@ namespace Local\Ext\Canvas;
 use Flarum\User\User;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
+use Local\Ext\Common\Operations;
 
 final readonly class Room
 {
@@ -39,12 +40,27 @@ final readonly class Room
             $board->session_id = null;
             return null;
         }
-        if (!in_array((int) $room->host_id, array_map(fn ($s) => (int) $s->user_id, $seats), true)) {
-            $room->host_id = $seats[0]->user_id;
-            ++$room->revision;
+        if ($this->resolveHost($room, $seats)) {
             $this->boards->table('sessions')->where('id', $room->id)->update(['host_id' => $room->host_id, 'revision' => $room->revision]);
         }
         return $room;
+    }
+
+    /** A read sees the same successor that the next locked write will persist. */
+    private function resolveHost(object $room, array $seats): bool
+    {
+        foreach ($seats as $seat) {
+            if ((int) $seat->user_id === (int) $room->host_id) return false;
+        }
+        $room->host_id = $seats[0]->user_id;
+        ++$room->revision;
+        return true;
+    }
+
+    private function restrictedUntil(object $room, User $actor): ?string
+    {
+        return $this->boards->table('restrictions')->where('session_id', $room->id)->where('user_id', $actor->id)
+            ->where('expires_at', '>', Board::now())->value('expires_at');
     }
 
     public function summary(object $board, User $actor): ?array
@@ -54,9 +70,12 @@ final readonly class Room
         if (!$seats || !$room) {
             return null;
         }
+        $this->resolveHost($room, $seats);
         $mine = array_values(array_filter($seats, fn ($s) => (int) $s->user_id === (int) $actor->id))[0] ?? null;
+        $until = !$mine && $room->shared && Board::allow($actor, 'draw') ? $this->restrictedUntil($room, $actor) : null;
         return ['id' => $room->id, 'revision' => (int) $room->revision, 'shared' => (bool) $room->shared,
             'open' => (bool) $room->join_open, 'count' => count($seats), 'limit' => Input::decode($board->settings)['maxEditors'],
+            'restrictedUntil' => Input::iso($until),
             'host' => (int) $room->host_id === (int) $actor->id, 'seat' => $mine === null ? null : $this->seatView($mine)];
     }
 
@@ -67,6 +86,9 @@ final readonly class Room
         $room = $this->clean($board);
         if ($requested !== null && ($room === null || $requested !== $room->id)) {
             throw new ApiError('session_conflict');
+        }
+        if ($room?->shared && ($until = $this->restrictedUntil($room, $actor))) {
+            throw new ApiError('room_restricted', 403, meta: ['until' => Input::iso($until)]);
         }
         if ($room === null) {
             $mode = Input::option($body['mode'] ?? 'solo', 'mode', ['solo', 'shared']);
@@ -135,6 +157,73 @@ final readonly class Room
         $this->boards->table('sessions')->where('id', $id)->update(['join_open' => $open,
             'shared' => $open || $room->shared, 'revision' => (int) $room->revision + 1]);
         return $this->summary($board, $actor);
+    }
+
+    public function members(object $board, User $actor, string $id, array $query): array
+    {
+        Input::fields($query, ['cursor']);
+        $room = $this->find($board);
+        if (!$room?->shared || $room->id !== $id || !($seats = $this->seats($room))) {
+            throw new ApiError('session_conflict');
+        }
+        $this->resolveHost($room, $seats);
+        if ((int) $room->host_id !== (int) $actor->id) throw new ApiError('permission_denied', 403);
+
+        $blocked = $this->boards->table('restrictions')->where('session_id', $id)->where('expires_at', '>', Board::now());
+        if (isset($query['cursor'])) $blocked->where('lease_id', '>', Content::token($query['cursor']));
+        $rows = $blocked->orderBy('lease_id')->limit(21)->get();
+        $page = $rows->take(20);
+        $peers = array_values(array_filter($seats, fn ($seat) => (int) $seat->user_id !== (int) $actor->id));
+        $ids = [...array_column($peers, 'user_id'), ...$page->pluck('user_id')];
+        $users = User::query()->whereVisibleTo($actor)->whereIn('id', $ids)->get()->keyBy('id');
+
+        return ['revision' => (int) $room->revision,
+            'members' => array_map(static fn ($seat) => ['leaseId' => $seat->id, 'leaseRevision' => (int) $seat->revision,
+                'name' => $users[$seat->user_id]->display_name ?? null, 'layerId' => (string) $seat->layer_id], $peers),
+            'restrictions' => $page->map(static fn ($r) => ['id' => $r->lease_id, 'name' => $users[$r->user_id]->display_name ?? null,
+                'expiresAt' => Input::iso($r->expires_at)])->all(),
+            'nextCursor' => $rows->count() > 20 ? $page->last()->lease_id : null];
+    }
+
+    /** The board lock also serializes joins, draft saves, media updates and publications. */
+    public function moderate(object $board, User $actor, string $id, array $body, ?string $restriction): array
+    {
+        $fields = $restriction === null ? ['expectedRevision', 'leaseId', 'leaseRevision', 'minutes'] : ['expectedRevision'];
+        Input::fields($body, $fields, $fields);
+        $room = $this->clean($board);
+        if (!$room?->shared || $room->id !== $id
+            || (int) $room->revision !== Input::integer($body['expectedRevision'], 'expectedRevision')) {
+            throw new ApiError('session_conflict');
+        }
+        if ((int) $room->host_id !== (int) $actor->id) throw new ApiError('permission_denied', 403);
+        $reference = null;
+        if ($restriction === null) {
+            $minutes = Input::integer($body['minutes'], 'minutes', 0, 60);
+            $query = $this->boards->table('seats')->where('session_id', $id)->where('id', Content::token($body['leaseId']))
+                ->where('revision', Input::integer($body['leaseRevision'], 'leaseRevision'));
+            $userId = $query->value('user_id') ?? throw new ApiError('member_changed');
+            if ((int) $userId === (int) $actor->id) throw new ApiError('permission_denied', 403);
+            $query->delete();
+            if ($minutes > 0) {
+                $expiry = Board::now($minutes * 60);
+                $this->boards->table('restrictions')->upsert([[
+                    'session_id' => $id, 'user_id' => $userId, 'lease_id' => $body['leaseId'], 'expires_at' => $expiry,
+                ]], ['session_id', 'user_id'], ['lease_id', 'expires_at']);
+                $reference = Input::iso($expiry);
+            }
+            $action = $minutes ? 'canvas.restrict' : 'canvas.remove';
+        } else {
+            $query = $this->boards->table('restrictions')->where('session_id', $id)->where('lease_id', $restriction)
+                ->where('expires_at', '>', Board::now());
+            $userId = $query->value('user_id') ?? throw new ApiError('member_changed');
+            $query->delete();
+            $action = 'canvas.restore';
+        }
+        $this->boards->table('sessions')->where('id', $id)->increment('revision');
+        Operations::record($this->boards->db, $actor, 'canvas.manage', $action, 'canvas', (string) $board->id,
+            userId: (string) $userId, reference: $reference);
+
+        return ['revision' => (int) $room->revision + 1];
     }
 
     public function changeSeat(object $board, User $actor, string $method, array $route, array $body): ?array

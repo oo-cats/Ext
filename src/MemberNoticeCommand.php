@@ -25,6 +25,7 @@ final class MemberNoticeCommand extends AbstractCommand
         $limit = max(1, min(500, (int) $this->input->getOption('limit')));
         $this->output->writeln(sprintf('Processed %d Ext notifications', $this->notices->work($limit)));
 
+        \Local\Ext\Common\Operations::finished('notices');
         return 0;
     }
 }

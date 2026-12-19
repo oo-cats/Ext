@@ -22,12 +22,13 @@
   const activityCacheTime = 60_000;
   const backgroundImageLimit = 1024 * 1024;
   const presetHero = { mode: 'palette' };
-  const heroModes = { palette: '跟随配色', color: '纯色', image: '图片' };
+  const artwork = { coast: '海风', stars: '星夜' };
+  const heroModes = { palette: '跟随配色', color: '纯色', ...artwork, image: '附件图片' };
   const postUrl = post => post.number === 1 ? app.route('discussion', { id: post.discussionId })
     : app.route('discussion.near', { id: post.discussionId, near: post.number });
   const showcaseIcons = { bio: 'user', recent: 'comments', wiki: 'book-open', 'wiki-collection': 'heart', 'anime-grid': 'th',
     achievements: 'medal', gallery: 'images', music: 'music', canvas: 'paint-brush' };
-  const pickerLabels = { recent: '帖子', ownPosts: '我的帖子', wiki: 'Wiki 条目', 'anime-grid': '动画',
+  const pickerLabels = { recent: '帖子', ownPosts: '我的帖子', wiki: 'Wiki 条目', 'anime-grid': 'Wiki 条目',
     achievements: '成就', music: '歌单', canvas: '往期展出' };
   const postScopes = { all: '全部', topics: '首帖', replies: '回复' };
   const nativePreviewTypes = ['recent', 'achievements', 'canvas', 'wiki-collection'];
@@ -176,7 +177,7 @@
     const Switch = core('common/components/Switch');
     const { extend, override } = core('common/extend');
     const profileRoute = (name, user, params) => app.route(name, { username: user.slug(), ...params });
-    const { paletteTools, ImagePicker, board, cover: profileCover, types, collectionScopes, showcaseTemplates, templateKey, compatible, shellAttrs,
+    const { paletteTools, board, cover: profileCover, types, collectionScopes, showcaseTemplates, templateKey, compatible, shellAttrs,
       thumbnailUrl,
       paletteAccent, canFollowHome } = window.ExtShowcases;
     const homePage = { key: 'home', label: '主页', route: 'user', icon: 'home', item: 'ext-profile-home' };
@@ -277,9 +278,10 @@
       }
       return m('.ExtProfileHero', {
         'data-compact': compact ? '' : undefined,
-        'data-tone': image ? 'image' : foreground ? 'color' : 'palette',
+        'data-tone': image || hero.art ? 'image' : foreground ? 'color' : 'palette',
         style: foreground ? { '--ext-profile-hero-bg': hero.color, '--ext-profile-hero-text': foreground } : undefined,
       }, [
+        hero.art ? m('span.ExtProfileHero-image', { key: 'art', 'data-profile-art': hero.art }) :
         image ? m('img.ExtProfileHero-image', { key: image, src: attachmentUrl(image), alt: '', decoding: 'async', hidden: true,
           style: { objectPosition: `${hero.focus?.x ?? 50}% ${hero.focus?.y ?? 50}%` },
           onload: ({ target }) => { target.hidden = false; },
@@ -426,7 +428,7 @@
               }
             }, { disabled, className: single ? 'ExtProfile-animeOption' : undefined,
               'aria-pressed': selection ? String(selected) : undefined }));
-          })) : !this.loading && !this.error ? m('p', single ? '没有找到可选动画。' : '没有找到可选内容。') : null,
+          })) : !this.loading && !this.error ? m('p', this.attrs.type === 'anime-grid' ? '没有找到含收藏组件的 Wiki 条目。' : '没有找到可选内容。') : null,
           this.loading ? m(LoadingIndicator) : null,
           this.error ? m('.ExtProfile-styleNotice', [m('span', { role: 'alert' }, '加载失败。'),
             button('重试', () => this.load(Boolean(this.items.length)), { className: 'Button--link' })]) : null,
@@ -593,8 +595,8 @@
                     }
                     move(key, enabled[index + step]?.key);
                   }, { disabled: !enabled[index + step], 'data-nav-step': step, title: action + label, 'aria-label': action + label })))
-                : button('预览此页', () => { editor.selectPreviewPage(route, tabId); editor.showPreview(); }, {
-                  className: 'Button--link ExtProfile-navPeek', 'aria-label': '预览' + label,
+                : button(icon('eye'), () => { editor.selectPreviewPage(route, tabId); editor.showPreview(); }, {
+                  className: 'Button--link ExtProfile-navPeek', title: '预览' + label, 'aria-label': '预览' + label,
                 }),
               m(Switch, { className: 'ExtProfile-navToggle', state: shown,
                 inputAttrs: { role: 'switch', 'aria-label': '在资料页菜单中显示' + label },
@@ -720,11 +722,10 @@
         this.error = '';
         const key = appearanceKey(this.user);
         try {
-          const path = this.editing ? 'profiles/me/draft?editor=1' : 'profiles/' + this.user.id() + (this.tabId ? '/tabs/' + encodeURIComponent(this.tabId) : '');
+          const path = this.editing ? 'profiles/me/draft' : 'profiles/' + this.user.id() + (this.tabId ? '/tabs/' + encodeURIComponent(this.tabId) : '');
           const { data } = await api(path);
           if (this.removed) return;
           if (this.editing) {
-            data.profile.layout ??= presetLayout('classic', data.profile.cards);
             this.loadSnapshot(data);
             const tab = m.route.param('tab');
             if (data.profile.tabs?.some(item => item.id === tab)) this.selectTab(tab);
@@ -814,11 +815,17 @@
       }
 
       loadCatalog() {
+        const owner = app.session.user;
+        if (this.removed || !owner || owner.id() !== this.user.id()) return Promise.reject(new Error('主页账号已变化。'));
+        if (this.catalog && this.catalog.owner === owner && Date.now() < this.catalog.expires) {
+          return Promise.resolve(this.catalog.data);
+        }
         if (this.catalogPromise) return this.catalogPromise;
         this.catalogFailed = false;
         this.catalogPromise = api('profiles/me/showcase-catalog').then(({ data }) => {
+          if (this.removed || app.session.user !== owner) throw new Error('主页账号已变化。');
           this.rememberCatalog(data);
-          this.catalogReady = true;
+          this.catalog = { owner, data, expires: Date.now() + 60000 };
           return data;
         }).catch(error => {
           this.catalogFailed = true;
@@ -843,6 +850,7 @@
       }
 
       loadSnapshot(data) {
+        data.profile.layout ??= presetLayout('classic', data.profile.cards);
         data.profile.frame ??= structuredClone(defaultFrame);
         data.profile.navigation ??= { items: navigationPages(data.profile, pageChoices(data.profile, true)).map(page => page.key) };
         this.rememberCatalog(data);
@@ -1279,6 +1287,27 @@
         return { ...this.profile, cards };
       }
 
+      openHistory() {
+        const owner = this.user.id();
+        window.ExtCommunity.openOwnerHistory({
+          path: '/profiles/me/history', draftPath: '/profiles/me/draft',
+          current: () => !this.removed && app.session.user?.id() === owner && !this.busy && !this.storageWrites,
+          revision: () => this.snapshot.revision, dirty: () => this.dirty || this.storagePending.size > 0,
+          applyDraft: data => {
+            this.loadSnapshot(data);
+            this.sectionByPage.clear();
+            this.pickedPreview.clear();
+            this.ownerPreview.clear();
+            this.animeSlots.clear();
+            this.guestProfile = undefined;
+            this.selectTab(data.profile.tabs?.some(tab => tab.id === this.editorTab) ? this.editorTab : null);
+            this.panel = 'layout';
+            this.historyReload = (this.historyReload ?? 0) + 1;
+            this.loadOwnerPreview();
+          },
+        });
+      }
+
       async write(publish) {
         if (this.busy || this.storageWrites) return;
         const profile = this.profileForRequest(true);
@@ -1310,6 +1339,11 @@
           this.busy = false;
           m.redraw();
         }
+      }
+
+      closePreviewOptions() {
+        this.previewOptions.open = false;
+        this.previewOptions.querySelector('summary').focus({ preventScroll: true });
       }
 
       async previewGuest() {
@@ -1532,7 +1566,7 @@
             : card.config.slots[position] ?? {});
         };
         const pick = () => app.modal.show(ShowcasePicker, {
-          type: card.type, single: true, pickerTitle: `选择动画 · 第 ${index + 1} 格`,
+          type: card.type, single: true, pickerTitle: `选择 Wiki 条目 · 第 ${index + 1} 格`,
           selected: item => id === item.id,
           pick: item => {
             if (!this.pickedPreview.has(card.id)) this.pickedPreview.set(card.id, new Map());
@@ -1541,10 +1575,10 @@
           },
         });
         return m('fieldset.ExtProfile-animeSettings', [
-          m('legend.sr-only', '九宫格内容'),
+          m('legend.sr-only', 'Wiki 九宫格内容'),
           m('ol.ExtProfile-animeChooser', labels.map((fallback, position) => {
             const slotLabel = (slots[position]?.label ?? fallback) || `第 ${position + 1} 格`;
-            const name = items.get(position)?.title ?? (slots[position]?.id ? '动画暂不可见' : '未选动画');
+            const name = items.get(position)?.title ?? (slots[position]?.id ? '条目暂不可用' : '未选条目');
             return m('li', { key: position }, button([m('span', slotLabel), m('small', name)], () => this.animeSlots.set(card.id, position), {
               'aria-label': `第 ${position + 1} 格，${slotLabel}，${name}`, 'aria-pressed': String(position === index),
             }));
@@ -1563,13 +1597,13 @@
               }, { className: 'Button--icon', title: '恢复默认标题', 'aria-label': `恢复第 ${index + 1} 格默认标题` }) : null,
             ])),
             m('.ExtProfile-animeSlotActions', [
-              button(id ? '更换动画' : '选择动画', pick, {
-                className: 'ExtProfile-animePick', title, 'aria-label': `第 ${index + 1} 格 · ${id ? '更换动画' : '选择动画'}`,
+              button(id ? '更换条目' : '选择条目', pick, {
+                className: 'ExtProfile-animePick', title, 'aria-label': `第 ${index + 1} 格 · ${id ? '更换条目' : '选择条目'}`,
               }),
               id ? button(icon('times'), event => {
                 event.currentTarget.parentElement.querySelector('.ExtProfile-animePick')?.focus();
                 change({ id: null });
-              }, { className: 'Button--icon', title: '清空动画', 'aria-label': `清空第 ${index + 1} 格动画` }) : null,
+              }, { className: 'Button--icon', title: '清空此格', 'aria-label': `清空第 ${index + 1} 格的条目` }) : null,
               button('下一格', () => this.animeSlots.set(card.id, index + 1), { disabled: index === labels.length - 1 }),
             ]),
           ]),
@@ -1624,7 +1658,7 @@
       }
 
       cardAppearance(card) {
-        if (!this.catalogReady && !this.catalogPromise && !this.catalogFailed) this.loadCatalog().catch(() => {});
+        if (!this.catalog && !this.catalogPromise && !this.catalogFailed) this.loadCatalog().catch(() => {});
         const id = card.styleVersionId ?? '';
         const style = this.styleVersions.get(id);
         const target = { key: templateKey(card), version: card.templateVersion ?? 1 };
@@ -1642,7 +1676,7 @@
             ? showcaseTemplates()[card.type].label : '暂不可用'))]),
           field('展柜款式', select(id, [
             ...(useFrame ? [['', '基础外观']] : !id ? [['', this.catalogFailed ? '款式列表暂不可用'
-              : this.catalogReady ? '请选择可用的款式' : '正在读取款式…']] : []),
+              : this.catalog ? '请选择可用的款式' : '正在读取款式…']] : []),
             ...(id && !options.some(item => item.id === id) ? [[id, style?.name ?? (pending ? '正在载入…' : '原款式不可用')]] : []),
             ...options.map(item => [item.id, item.name])], value => this.setStyle(card, value))),
           pending ? m('p.ExtProfile-muted', { role: 'status' }, '正在载入款式…') : null,
@@ -1700,7 +1734,7 @@
 
           if (definition.type === 'images') {
             const saved = new Map(items.map(item => [item.id, item]));
-            app.modal.show(ImagePicker, {
+            window.ExtAttachmentEditor.pickImage({
               title: '选择' + definition.label, multiple: true, limit: definition.maxItems, selected: [...saved.keys()], onDismiss,
               onpick: (ids, files) => apply(ids.map(id => saved.get(id) ?? { id, caption: '' }), ids, this.imageChoices, files),
             });
@@ -1779,7 +1813,7 @@
           config.images = ids;
           for (const id of Object.keys(config.captions ?? {})) if (!retained.has(id)) delete config.captions[id];
         };
-        const pick = () => app.modal.show(ImagePicker, {
+        const pick = () => window.ExtAttachmentEditor.pickImage({
           title: '选择展柜图片', multiple: true, limit: 9, selected: config.images, onpick,
         });
         return [
@@ -1959,7 +1993,7 @@
       }
 
       pickHeroImage() {
-        app.modal.show(ImagePicker, { title: '选择横幅图片', upload: true, onpick: imageId =>
+        window.ExtAttachmentEditor.pickImage({ title: '选择横幅图片', upload: true, onpick: imageId =>
           this.setHero({ mode: 'image', imageId, focus: this.profile.appearance?.hero?.focus ?? { x: 50, y: 50 } }),
         });
       }
@@ -1972,11 +2006,12 @@
           const percent = (offset, size) => Math.max(0, Math.min(100, Math.round(100 * offset / size)));
           this.setHero({ ...hero, focus: { x: percent(event.clientX - box.left, box.width), y: percent(event.clientY - box.top, box.height) } });
         };
-        const background = select(hero.mode, heroModes, (mode, control) => {
+        const background = select(hero.art ?? hero.mode, heroModes, (mode, control) => {
           if (mode === 'image') {
-            control.value = hero.mode;
+            control.value = hero.art ?? hero.mode;
             this.pickHeroImage();
           }
+          if (artwork[mode]) this.setHero({ mode: 'art', art: mode });
           if (mode === 'color') this.setHero({ mode, color: '#386c9b' });
           if (mode === 'palette') this.setHero(presetHero);
         });
@@ -2003,16 +2038,57 @@
         ];
       }
 
+      imageSettings(cover) {
+        const { profile } = this;
+        const settings = profile.appearance;
+        const art = cover ? settings?.coverArt : settings?.background?.art;
+        const image = cover ? profile.cover : settings?.background?.imageId;
+        const current = art ?? (image ? 'image' : 'default');
+        const change = (preset, imageId) => {
+          const appearance = profile.appearance ??= {};
+          if (cover) {
+            profile.cover = imageId ?? null;
+            if (preset) appearance.coverArt = preset;
+            else delete appearance.coverArt;
+          } else if (imageId || preset) {
+            appearance.background = imageId ? { imageId } : { art: preset };
+          } else delete appearance.background;
+          if (!Object.keys(appearance).length) delete profile.appearance;
+        };
+        const pick = () => window.ExtAttachmentEditor.pickImage({
+          title: cover ? '选择封面' : '选择页面背景',
+          ...(!cover && {
+            imageHint: '支持 1 MiB 以内的 JPG 图片，建议选用约 1600 像素宽的横图。',
+            canPick: file => file.mime === 'image/jpeg' && file.bytes <= backgroundImageLimit,
+          }),
+          onpick: id => change(null, id),
+        });
+        return [
+          m('h2', cover ? '封面' : '页面背景'),
+          field(cover ? '封面图片' : '背景图片', select(current, { default: cover ? '无封面' : '跟随配色', ...artwork, image: '附件图片' }, (value, control) => {
+            if (value !== 'image') return change(artwork[value] ? value : null);
+            control.value = current;
+            pick();
+          })),
+          image && m('img.ExtProfile-coverThumb', { src: attachmentUrl(image), alt: '', decoding: 'async',
+            onload: ({ currentTarget }) => { currentTarget.hidden = false; },
+            onerror: ({ currentTarget }) => { currentTarget.hidden = true; },
+          }),
+          image && m('.ExtProfile-inlineActions', [
+            button('更换图片', pick),
+            button('移除图片', ({ currentTarget }) => {
+              currentTarget.closest('section').querySelector('select')?.focus({ preventScroll: true });
+              change(null);
+            }, { className: 'Button--link' }),
+          ]),
+        ];
+      }
+
       appearanceControls() {
         const { profile } = this;
         const mode = this.colorMode();
-        const imageId = profile.appearance?.background?.imageId;
         return [
-          m('section.ExtProfile-inspectorGroup.ExtProfile-coverSettings', profile.frame.kind === 'flarum' ? this.heroControls() : [m('h2', '封面'),
-            profile.cover ? m('img.ExtProfile-coverThumb', { src: attachmentUrl(profile.cover), alt: '当前主页封面' }) : null,
-            m('.ExtProfile-inlineActions', [button(profile.cover ? '更换封面' : '从附件选封面', () => app.modal.show(ImagePicker,
-              { title: '选择封面', onpick: id => { profile.cover = id; } })), profile.cover ? button('移除封面', () => { profile.cover = null; }) : null]),
-          ]),
+          m('section.ExtProfile-inspectorGroup.ExtProfile-coverSettings', profile.frame.kind === 'flarum' ? this.heroControls() : this.imageSettings(true)),
           m('section.ExtProfile-inspectorGroup', [m('h2', '主页配色'),
             m('.ExtProfile-optionTiles', Object.entries(palettes).map(([key, label]) => button([
               m('.ExtProfile-swatch', { style: { '--swatch': paletteAccent({ palette: key, customPalette: profile.customPalette }, mode)
@@ -2020,27 +2096,7 @@
             ], () => this.setPalette(profile, key, true), { key, 'aria-pressed': String(profile.palette === key) }))),
             this.colorSettings(profile, true),
           ]),
-          m('section.ExtProfile-inspectorGroup.ExtProfile-backgroundSettings', [
-            m('h2', '页面背景'),
-            imageId ? m('img.ExtProfile-coverThumb', {
-              src: attachmentUrl(imageId), alt: '', decoding: 'async',
-              onload: ({ currentTarget }) => { currentTarget.hidden = false; },
-              onerror: ({ currentTarget }) => { currentTarget.hidden = true; },
-            }) : m('p.ExtProfile-muted', '跟随配色'),
-            m('.ExtProfile-inlineActions', [
-              button(imageId ? '更换图片' : '从附件选图', () => app.modal.show(ImagePicker, {
-                title: '选择页面背景',
-                imageHint: '支持 1 MiB 以内的 JPG 图片，建议选用约 1600 像素宽的横图。',
-                canPick: file => file.mime === 'image/jpeg' && file.bytes <= backgroundImageLimit,
-                onpick: id => { (profile.appearance ??= {}).background = { imageId: id }; },
-              })),
-              imageId ? button('移除图片', ({ currentTarget }) => {
-                currentTarget.previousElementSibling?.focus({ preventScroll: true });
-                delete profile.appearance.background;
-                if (!Object.keys(profile.appearance).length) delete profile.appearance;
-              }, { className: 'Button--link', 'aria-label': '移除页面背景' }) : null,
-            ]),
-          ]),
+          m('section.ExtProfile-inspectorGroup.ExtProfile-backgroundSettings', this.imageSettings(false)),
           m('section.ExtProfile-inspectorGroup', [m('h2', '卡片'), m('.ExtProfile-fieldPair', [
             field('卡片圆角', select(profile.appearance?.radius ?? 8, { 0: '直角', 8: '小圆角', 16: '大圆角', 24: '圆润' }, value => {
             profile.appearance = { gap: 16, ...profile.appearance, radius: Number(value) };
@@ -2177,11 +2233,11 @@
           'ext.wallet.profile': ['余额', '交易流水'],
           'ext.shop.backpack': ['我的物品', '订单'],
           'user.security': ['登录会话', '访问令牌'],
+          settings: ['修改密码', '修改邮箱'],
         }[route];
-        if (account) return m('.ExtProfile-previewSample.ExtProfile-settingsSample', account.map(label =>
-          m('p', [m('strong', label), ' · 示例'])));
-        if (route === 'settings') return m('.ExtProfile-previewSample.ExtProfile-settingsSample', [
-          m('h3', '账户 · 示例'), m('span.Button', '修改密码'), ' ', m('span.Button', '修改邮箱'),
+        if (account) return m('.ExtProfile-previewSample.ExtProfile-settingsSample', [
+          m('small.ExtProfile-muted', '布局示例'),
+          account.map(label => m('div', m('strong', label))),
         ]);
         if (route !== 'user' && route !== tabRoute) return m('.ExtProfile-previewSample', [
           m('strong', '示例'), m('ul', [m('li', '示例条目'), m('li', '另一条示例')]),
@@ -2221,6 +2277,7 @@
             }, '主页'), m('h1', '编辑个人主页')]),
             m('.ExtProfile-editorActions', [
               m('span.ExtProfile-editorStatus', { role: 'status' }, status),
+              button(icon('history'), () => this.openHistory(), { className: 'Button--icon', title: '历史版本', 'aria-label': '历史版本', disabled: busy || savingStorage }),
               button('保存草稿', () => this.write(false), { disabled: busy || savingStorage || !dirty }),
               button('发布主页', () => this.write(true), { disabled: busy || savingStorage || (!dirty && !storagePending && this.snapshot.revision === this.snapshot.publishedRevision),
                 className: 'Button--primary' }),
@@ -2231,15 +2288,35 @@
             button('设置', () => this.showSettings(), { 'aria-pressed': String(this.mobileView === 'settings'), disabled: busy }),
           ]),
         ]), m('fieldset.ExtProfile-edit', { disabled: busy }, m('.ExtProfile-workspace', {
-          'data-view': visitor ? 'guest' : this.mobileView,
+          key: this.historyReload ?? 0, 'data-view': visitor ? 'guest' : this.mobileView,
         }, [
           m('section.ExtProfile-previewStage', { 'aria-label': visitor ? '访客预览' : '实时预览' }, [
             m('.ExtProfile-previewTools', [
               m('h2', visitor ? '访客预览' : '实时预览'),
               !visitor && boardPage && !this.arrangingLayout() ? this.addShowcaseButton() : null,
               visitor ? button('返回编辑', () => this.leaveGuestPreview()) : button('访客预览', () => this.previewGuest()),
-              m('details.ExtProfile-previewOptions', { oncreate: ({ dom }) => { this.previewOptions = dom; } }, [
-                m('summary', '预览设置'), m('.ExtProfile-previewFields', [
+              m('details.ExtProfile-previewOptions', {
+                oncreate: ({ dom }) => {
+                  this.previewOptions = dom;
+                  this.dismissPreviewOptions = event => { if (!dom.contains(event.target)) dom.open = false; };
+                },
+                ontoggle: ({ currentTarget }) => {
+                  if (currentTarget.open) document.addEventListener('pointerdown', this.dismissPreviewOptions, true);
+                  else document.removeEventListener('pointerdown', this.dismissPreviewOptions, true);
+                },
+                onremove: () => document.removeEventListener('pointerdown', this.dismissPreviewOptions, true),
+                onfocusout: event => {
+                  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+                },
+                onkeydown: event => {
+                  if (event.key !== 'Escape' || !event.currentTarget.open || event.isComposing) return;
+                  event.stopPropagation();
+                  event.preventDefault();
+                  this.closePreviewOptions();
+                },
+                onchange: () => this.closePreviewOptions(),
+              }, [
+                m('summary.Button.Button--icon', { title: '预览设置', 'aria-label': '预览设置' }, icon('sliders-h')), m('.ExtProfile-previewFields', [
                   field('预览配色', select(this.previewTheme, { forum: '跟随论坛', light: '白天', dark: '黑夜' }, v => { this.previewTheme = v; })),
                   field('预览宽度', select(this.previewWidth ?? 'auto', { auto: '自适应', narrow: '手机布局' }, v => { this.previewWidth = v; })),
                 ]),
@@ -2293,11 +2370,33 @@
         if (this.error) return m('.ExtProfile-tools', [m('span', { role: 'alert' }, this.error), this.missingTab
           ? m(LinkButton, { href: profileRoute('user', this.user) }, '返回主页') : button('重试', () => this.read())]);
         if (this.editing) return m('.ExtProfile', this.editor());
-        if (this.profile === null) return m('p.ExtProfile-muted', '此用户的自定义主页仅本人可见。');
+        if (this.profile === null) return m('p.ExtProfile-muted', '此主页当前不可见。');
         return m('.ExtProfile', [
           this.profile.tab ? m('h2.ExtProfile-tabTitle', this.profile.tab.title) : null,
           board(this.profile, this.user),
+          this.reportMenu(),
         ]);
+      }
+
+      reportMenu() {
+        const { reportVersion, tab, cards } = this.profile;
+        if (!reportVersion || !window.extOperations) return null;
+        const owner = this.user.id();
+        const action = (title, type, id, version) => m(core('common/components/Button'), {
+          onclick: () => window.extOperations.report(type, id, version),
+        }, title);
+        const choices = [action('举报主页', 'profile', owner, reportVersion)];
+        if (tab) choices.push(action('举报当前栏目', 'tab', owner + ':' + tab.id, tab.reportVersion));
+        const styles = new Set();
+        for (const card of cards) {
+          choices.push(action('展柜 · ' + card.title, 'card', owner + ':' + card.id, card.reportVersion));
+          if (card.appliedStyleId && !styles.has(card.appliedStyleId)) {
+            choices.push(action('样式 · ' + card.title, 'style', card.appliedStyleId, null));
+            styles.add(card.appliedStyleId);
+          }
+        }
+        return m(core('common/components/Dropdown'), { buttonClassName: 'Button Button--link', label: '举报',
+          icon: 'far fa-flag', accessibleToggleLabel: '举报主页、栏目或展柜' }, choices);
       }
     }
 

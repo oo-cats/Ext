@@ -121,7 +121,16 @@ final readonly class Ledger
             'bounty', $bountyId, 'bounty_award', releasesBountyHold: true);
     }
 
-    public function reverse(User $actor, string $original, string $sourceKind, string $sourceId): string
+    public function adjust(User $actor, string $adjustmentId, string $userId, string $currency, int $delta,
+        int $expectedBalance, int $expectedRevision): string
+    {
+        $system = $delta > 0 ? 'system:issue' : 'system:sink';
+
+        return $this->post($actor, 'wallet.adjustment:'.$adjustmentId, [$currency => [$system => -$delta, self::user($userId) => $delta]],
+            'wallet_adjustment', $adjustmentId, 'transfer', expectedBalance: $expectedBalance, expectedRevision: $expectedRevision);
+    }
+
+    public function reverse(User $actor, string $original, string $sourceKind, string $sourceId, ?int $expectedBalance = null): string
     {
         $record = $this->db->table('ext_ledger_transactions')->where('id', $original)->first();
         if ($record === null || $record->reversal_of !== null) {
@@ -132,11 +141,12 @@ final readonly class Ledger
             $movements[$line->currency_id][$line->account_key] = -(int) $line->amount;
         }
 
-        return $this->post($actor, 'reverse:'.$original, $movements, $sourceKind, $sourceId, 'reverse', $original);
+        return $this->post($actor, 'reverse:'.$original, $movements, $sourceKind, $sourceId, 'reverse', $original, expectedBalance: $expectedBalance);
     }
 
     private function post(User $actor, string $operation, array $movements, string $sourceKind, string $sourceId,
-        string $kind, ?string $reversal = null, bool $releasesBountyHold = false): string
+        string $kind, ?string $reversal = null, bool $releasesBountyHold = false,
+        ?int $expectedBalance = null, ?int $expectedRevision = null): string
     {
         ksort($movements, SORT_NUMERIC);
         foreach ($movements as &$accounts) {
@@ -150,7 +160,8 @@ final readonly class Ledger
         }
         $fingerprint = hash('sha256', Input::json([$kind, $sourceKind, $sourceId, $reversal, $movements]));
 
-        return $this->db->transaction(function () use ($actor, $operation, $movements, $sourceKind, $sourceId, $kind, $reversal, $fingerprint, $releasesBountyHold): string {
+        return $this->db->transaction(function () use ($actor, $operation, $movements, $sourceKind, $sourceId, $kind, $reversal, $fingerprint,
+            $releasesBountyHold, $expectedBalance, $expectedRevision): string {
             $now = gmdate('Y-m-d H:i:s');
             $inserted = $this->db->table('ext_ledger_transactions')->insertOrIgnore([
                 'operation_key' => $operation, 'actor_id' => $actor->id, 'kind' => $kind,
@@ -173,6 +184,9 @@ final readonly class Ledger
                 if ($current === null || (!$current->enabled && $reversal === null && !$releasesBountyHold)) {
                     throw new ApiError('currency_unavailable');
                 }
+                if ($expectedRevision !== null && (int) $current->revision !== $expectedRevision) {
+                    throw new ApiError('currency_changed');
+                }
                 if (!$current->posted) {
                     $row->update(['posted' => true]);
                 }
@@ -186,7 +200,11 @@ final readonly class Ledger
                         $key = ['currency_id' => $currency, 'account_key' => $account];
                         $this->db->table('ext_wallet_accounts')->insertOrIgnore($key + ['amount' => 0]);
                         $row = $this->db->table('ext_wallet_accounts')->where($key);
-                        $balance = $this->add((int) (clone $row)->lockForUpdate()->value('amount'), $amount);
+                        $before = (int) (clone $row)->lockForUpdate()->value('amount');
+                        if ($expectedBalance !== null && $before !== $expectedBalance) {
+                            throw new ApiError('balance_changed');
+                        }
+                        $balance = $this->add($before, $amount);
                         if ($balance < 0) {
                             throw new ApiError('insufficient_funds');
                         }
@@ -206,6 +224,8 @@ final readonly class Ledger
     private function recordNotices(User $actor, string $transaction, string $source, string $kind, array $movements, array $currencies): void
     {
         $name = match ($source) {
+            'wallet_adjustment' => '人工调整',
+            'wallet_reversal' => '人工冲正',
             'shop_order' => '商城入账',
             'shop_refund' => '商城退款',
             'post_tip' => '收到打赏',

@@ -8,6 +8,7 @@ use Flarum\Settings\SettingsRepositoryInterface;
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
 use Local\Ext\Common\Input;
+use Local\Ext\Common\Tokens;
 use Local\Ext\Style\Styles;
 
 final readonly class PostThemeChoices
@@ -15,7 +16,7 @@ final readonly class PostThemeChoices
     public const SETTING = 'local-ext.postThemesEnabled';
 
     public function __construct(private ConnectionInterface $db, private Styles $styles,
-        private SettingsRepositoryInterface $settings) {}
+        private SettingsRepositoryInterface $settings, private Tokens $tokens) {}
 
     public function enabled(): bool
     {
@@ -39,8 +40,12 @@ final readonly class PostThemeChoices
         $choices = $this->choices([$userId]);
         $enabled = $this->enabled();
 
+        $presentation = $enabled ? ($this->styles->postThemePresentations($choices, includeName: true)[$userId] ?? null) : null;
+        $name = $presentation['name'] ?? null;
+        unset($presentation['name']);
+
         return ['styleVersionId' => $choices[$userId] ?? null, 'enabled' => $enabled,
-            'presentation' => $enabled ? ($this->resolve($choices)[$userId] ?? null) : null];
+            'name' => $name, 'presentation' => $presentation];
     }
 
     public function save(int $userId, ?string $version): array
@@ -59,13 +64,11 @@ final readonly class PostThemeChoices
         return $this->read($userId);
     }
 
-    public function options(User $user, ?string $requested = null): array
+    public function options(User $user, array $params): array
     {
-        $options = $this->styles->options($user, target: PostThemeTarget::KEY);
-        if ($requested === null || in_array($requested, array_column($options, 'id'), true)) {
-            return $options;
-        }
+        $current = $this->read((int) $user->id);
+        [$options, $next] = $this->styles->postThemeOptions($user, $params, $current['styleVersionId'], $this->tokens);
 
-        return [...$this->styles->options($user, target: PostThemeTarget::KEY, version: $requested), ...$options];
+        return [$options, ['current' => $current, 'nextCursor' => $next]];
     }
 }

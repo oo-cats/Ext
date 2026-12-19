@@ -1,0 +1,26 @@
+.ExtReview-open { overflow: hidden; }
+.ExtReview-layer { position: fixed; inset: var(--header-height, 52px) 0 0; background: var(--body-bg);
+  z-index: 500; overflow: auto; overscroll-behavior: contain; scroll-padding-top: 4rem; }
+.ExtReview-sheet { max-width: calc(var(--ext-reading-width, 760px) + 5rem); margin-inline: auto; padding: 0 1rem 5rem; }
+.ExtReview-bar { display: flex; justify-content: space-between; background: var(--body-bg); position: sticky; top: 0; padding-block: .4rem; border-bottom: 1px solid var(--control-bg); z-index: 4; }
+.ExtReview-sheet .ExtWiki-reviews { width: 100%; padding-inline: 0; padding-top: .7rem; }
+.ExtReview-sheet .ExtWiki-historyPreview { max-height: none; overflow: visible; }
+.ExtReview-sheet .ExtWiki-reviewHeading h1 { margin-block: .6rem; }
+.ExtWiki-reviews .ExtReview-article { padding: 0; margin: 1rem auto; max-width: var(--ext-reading-width, 760px); }
+.ExtReview-article.Post > .Post-container { display: block; min-width: 0; margin: 0; padding: 0; }
+.ExtReview-article .Post-body { overflow-wrap: anywhere; }
+.ExtReview-article .Post-body img { max-width: 100%; }
+.ExtReview-article .Post-body pre { overflow-x: auto; }
+.ExtReview-article .Post-container > h2 { font-size: 1.45rem; margin: 0 0 1rem; }
+.ExtReview-sheet .ExtWiki-historyDetail { padding-inline: 0; }
+.ExtReview-navigation { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.ExtReview-navigation strong { margin-inline-end: auto; }
+.ExtReview-navigation .Button { padding-inline: .55rem; }
+.ExtWiki-reviews pre.ExtWiki-historyPreview { white-space: pre-wrap; padding: 1rem; }
+.ExtReview-layer .ExtWiki-reviewTabs { flex-wrap: wrap; }
+.ExtWiki-historyDetail .ExtWiki-reviewTabs { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .ExtReview-layer { top: 0; z-index: 1010; }
+  .ExtReview-sheet { padding-inline: .85rem; }
+  .ExtReview-bar .Button { min-height: 42px; }
+}

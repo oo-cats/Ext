@@ -9,16 +9,19 @@ use s9e\TextFormatter\Parser\Tag;
 
 final class Typography
 {
-    private const FONTS = ['sans' => '无衬线', 'serif' => '衬线', 'mono' => '等宽'];
-    private const MIN_SIZE = 12;
-    private const MAX_SIZE = 36;
-    private const SIZE_PRESETS = [12, 14, 16, 18, 20, 24, 32, 36];
+    public const MIN_SIZE = 12;
+    public const MAX_SIZE = 36;
 
     public static function editorOptions(): array
     {
-        return ['fonts' => self::FONTS, 'size' => [
-            'min' => self::MIN_SIZE, 'max' => self::MAX_SIZE, 'presets' => self::SIZE_PRESETS,
-        ]];
+        return resolve(TypographySettings::class)->options();
+    }
+
+    // Keep the compiled s9e formatter independent of the administrator's current catalogue.
+    public static function checkFont(Tag $tag): void
+    {
+        $key = $tag->getAttribute('font');
+        if (!isset(self::editorOptions()['stacks'][$key])) $tag->invalidate();
     }
 
     public static function configure(Configurator $config): void
@@ -32,10 +35,17 @@ final class Typography
             ->addParameterByName('text')
             ->setJS(file_get_contents(__DIR__.'/../js/format-indent.js'));
         $config->BBCodes->addCustom(
-            '[font={CHOICE='.implode(',', array_keys(self::FONTS)).'}]{TEXT}[/font]',
-            '<span class="ExtPosts-font" data-font="{CHOICE}">{TEXT}</span>',
+            '[font={SIMPLETEXT}]{TEXT}[/font]',
+            '<span class="ExtPosts-font" data-font="{SIMPLETEXT}">{TEXT}</span>',
             ['tagName' => 'EXTFONT'],
         );
+        $config->tags['EXTFONT']->filterChain->append([self::class, 'checkFont'])
+            ->setJS(<<<'JS'
+                (function (tag) {
+                    const stacks = window.ExtPostFontStacks || {};
+                    if (!Object.prototype.hasOwnProperty.call(stacks, tag.getAttribute('font'))) tag.invalidate();
+                })
+                JS);
         $config->BBCodes->addCustom(
             '[fontsize={RANGE='.self::MIN_SIZE.','.self::MAX_SIZE.'}]{TEXT}[/fontsize]',
             '<span class="ExtPosts-size" style="font-size:{RANGE}px">{TEXT}</span>',

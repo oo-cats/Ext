@@ -69,10 +69,15 @@ final readonly class DraftTargets
 
     private function editState(User $actor, string $scene, ?Post $post, Discussion $discussion): string
     {
-        $isType = $scene === 'wiki' ? WikiPost::isDiscussion($discussion) : $discussion->ext_music_playlist_revision !== null;
+        if (!$post || !$actor->can('edit', $post)) return 'edit_unavailable';
+        $expected = match (true) {
+            (int) $post->number !== 1 => 'edit',
+            WikiPost::isCollaborative($discussion) => 'wiki',
+            $discussion->ext_music_playlist_revision !== null => 'playlist',
+            default => 'edit',
+        };
 
-        return $post && (int) $post->number === 1 && $isType && $actor->can('edit', $post)
-            ? 'ready' : 'edit_unavailable';
+        return $scene === $expected ? 'ready' : 'edit_unavailable';
     }
 
     public function assertCanConvert(User $actor, object $draft): void

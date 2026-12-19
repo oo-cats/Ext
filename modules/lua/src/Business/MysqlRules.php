@@ -9,7 +9,6 @@ use Flarum\User\Guest;
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
 use InvalidArgumentException;
-use Local\Ext\Lua\Context;
 use Local\Ext\Lua\Failure;
 use Local\Ext\Wiki\WikiPost;
 use PDO;
@@ -22,7 +21,7 @@ final class MysqlRules
     public function __construct(private readonly ConnectionInterface $db, private readonly Facts $facts) {}
 
     /** Registered by trusted PHP providers after installing the fixed, read-only routine. */
-    public function registerProcedure(string $key, string $procedure, callable $arguments, bool $confirmable = false): void
+    public function registerProcedure(string $key, string $procedure, callable $arguments): void
     {
         if (!preg_match('/\A[a-z][a-z0-9_.-]{0,70}@[1-9][0-9]{0,5}\z/', $key)
             || !preg_match('/\A[A-Za-z_][A-Za-z0-9_]{0,63}\z/', $procedure)
@@ -30,21 +29,20 @@ final class MysqlRules
             throw new InvalidArgumentException('invalid_or_duplicate_sql_rule');
         }
 
-        $this->procedures[$key] = ['name' => $procedure, 'arguments' => $arguments, 'confirmable' => $confirmable];
+        $this->procedures[$key] = ['name' => $procedure, 'arguments' => $arguments];
     }
 
-    public function check(Context $context, string $key, array $arguments): array
+    public function check(User $actor, string $id, string $key, array $arguments, array $bounds): array
     {
-        $subject = $this->facts->subject($context);
+        $subject = $this->facts->subject($actor, $id);
         if ($subject === null) {
             return ['state' => 'unknown', 'reason' => 'subject_unavailable'];
         }
-        $bounds = Facts::window($context);
         if ($key === 'native.replies@1') {
             return $this->countReplies($subject, $bounds, $arguments);
         }
         $procedure = $this->procedures[$key] ?? null;
-        if ($procedure === null || ($context->phase === 'decision' && !$context->simulation && !$procedure['confirmable'])) {
+        if ($procedure === null) {
             return ['state' => 'unknown', 'reason' => 'sql_rule_unavailable'];
         }
         if ($this->db->getDriverName() !== 'mysql') {

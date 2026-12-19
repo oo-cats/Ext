@@ -13,23 +13,90 @@ use Local\Ext\Attachments\Kind;
 use Local\Ext\Attachments\References;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
+use Local\Ext\Common\RestorableDraft;
 use Local\Ext\Style\Styles;
 
-final readonly class Profiles
+final readonly class Profiles implements RestorableDraft
 {
     public function __construct(private ConnectionInterface $db, private References $references,
         private Showcases $showcases, private Styles $styles, private ShowcaseTemplates $templates,
-        private ShowcaseContent $content, private ShowcaseStorage $storage, private Attachments $files) {}
+        private ShowcaseContent $content, private ShowcaseStorage $storage, private Attachments $files, private ProfileHistory $history) {}
+
+    public function restoreState(User $actor, string $subject, array $snapshot, bool $lock): array
+    {
+        if ((string) $actor->id !== $subject) {
+            throw new ApiError('revision_owner_required', 403);
+        }
+        if ($lock) {
+            $this->lockAccount((int) $subject);
+        }
+        $profile = $this->row((int) $subject);
+        $row = ($lock ? $profile->lockForUpdate() : $profile)->first(['revision'])
+            ?? throw new ApiError('revision_not_found', 404);
+        $storage = $this->db->table('ext_showcase_storage')->where('user_id', $subject)
+            ->orderBy('card_id')->orderBy('template_key')->orderBy('template_version');
+        $versions = ($lock ? $storage->lockForUpdate() : $storage)->get(['card_id', 'template_key', 'template_version', 'revision']);
+        return ['draftRevision' => (int) $row->revision, 'storageToken' => hash('sha256', Input::json($versions->all()))];
+    }
+
+    public function restoreDraft(User $actor, string $subject, array $snapshot, array $expected): int
+    {
+        $id = (int) $subject;
+        $document = $snapshot['document'];
+        $savedStorage = [];
+        foreach ($document['cards'] as &$card) {
+            $savedStorage[$card['id']] = $card['storage'] ?? [];
+            unset($card['storage']);
+        }
+        unset($card);
+        $document = ProfileDocument::normalize($document);
+        $saved = $this->save($id, $expected['draftRevision'], $document);
+        $cards = $saved['profile']['cards'];
+        $targets = $this->storageTargets($cards, $id);
+        $states = $this->storage->drafts($id, $cards, $targets);
+        foreach ($cards as $index => $card) {
+            $desired = $savedStorage[$card['id']];
+            $definition = $targets[$index] ?? [];
+            if (ShowcaseStorage::published($desired, $definition) !== $desired) {
+                throw new ApiError('showcase_storage_unavailable', 409);
+            }
+            if ($definition !== []) {
+                $state = $states[$card['id']];
+                $public = ShowcaseStorage::published($state['values'], $definition);
+                $this->storage->write($id, $card, $definition, $state['revision'], $desired, array_keys(array_diff_key($public, $desired)));
+            }
+        }
+        return $saved['revision'];
+    }
 
     public function read(User $viewer, int $id, ?string $tabId = null): ?array
     {
-        $profile = ProfileDocument::visible($this->publication($viewer, $id), (int) $viewer->id === $id);
+        $publication = $this->publication($viewer, $id);
+        $profile = ProfileDocument::visible($publication, (int) $viewer->id === $id);
         $page = $profile === null ? null : ProfileDocument::page($profile, $tabId);
         if ($tabId !== null && $page === null) {
             throw new ApiError('profile_tab_unavailable', 404);
         }
 
+        if ($page !== null && !$viewer->isGuest() && (int) $viewer->id !== $id && isset($publication['published'])) {
+            $page['reportVersion'] = ProfileModeration::version('profile', $publication);
+            if ($tabId !== null) {
+                $page['tab']['reportVersion'] = ProfileModeration::version('tab', $page['tab']);
+            }
+            foreach ($page['cards'] as $index => $card) {
+                $page['cards'][$index]['reportVersion'] = ProfileModeration::version('card', $card);
+            }
+        }
+        unset($page['published']);
         return $this->project($page, $viewer, $id);
+    }
+
+    /** Styles selected on published cards across all tabs the viewer can see. */
+    public function visibleStyleIds(User $viewer, int $id): array
+    {
+        $profile = ProfileDocument::visible($this->publication($viewer, $id), (int) $viewer->id === $id);
+
+        return array_values(array_unique(array_filter(array_column($profile['cards'] ?? [], 'styleVersionId'))));
     }
 
     public function appearance(User $viewer, int $id): ?array
@@ -59,7 +126,7 @@ final readonly class Profiles
     {
         $id = $profile['appearance']['background']['imageId'] ?? null;
         if ($id !== null && !$this->files->owned((int) $owner->id, Kind::Image)->where('id', $id)
-            ->whereNull('trashed_at')->where('mime', 'image/jpeg')
+            ->whereNull('trashed_at')->whereNull('restricted_at')->where('mime', 'image/jpeg')
             ->where('bytes', '<=', ProfileDocument::BACKGROUND_MAX_BYTES)->exists()) {
             Input::bad('appearance/background/imageId', 'profile_background_unavailable');
         }
@@ -68,18 +135,16 @@ final readonly class Profiles
     private function publication(User $viewer, int $id): array
     {
         User::query()->whereVisibleTo($viewer)->findOrFail($id);
-        $publication = $this->row($id)->value('publication');
+        $row = $this->row($id)->first(['publication', 'moderation']);
+        $publication = ProfileModeration::publication($row);
 
-        return ProfileDocument::stored($publication);
+        return $row?->publication === null ? $publication : $publication + ['published' => true];
     }
 
-    public function draft(int $id, bool $includeCatalog = true): array
+    public function draft(int $id): array
     {
         $owner = User::findOrFail($id);
         $snapshot = $this->snapshot($this->row($id)->first(), $owner);
-        if ($includeCatalog) {
-            return $snapshot + $this->showcaseCatalog($owner);
-        }
         return $snapshot + ['templates' => array_values($this->availableTemplates($snapshot['profile']['cards']))];
     }
 
@@ -144,6 +209,7 @@ final readonly class Profiles
                 $this->references->replace('profile-showcase', (string) $id, Kind::Image, ShowcaseContent::imageIds($public), $id);
             }
             $this->row($id)->update(['publication' => Input::json($profile), 'published_revision' => $version, 'is_public' => $public !== null]);
+            $this->history->record($id, $version, $profile);
             $this->storage->prune($id, $draft['cards']);
 
             return $this->snapshot($this->row($id)->first(), $owner, []);
@@ -301,11 +367,11 @@ final readonly class Profiles
         }
         $owner = (int) $reference->subject_id;
         $publication = $this->row($owner)->where('is_public', true)
-            ->whereIn('user_id', User::query()->whereVisibleTo($viewer)->select('users.id'))->value('publication');
-        if ($publication === null) {
+            ->whereIn('user_id', User::query()->whereVisibleTo($viewer)->select('users.id'))->first(['publication', 'moderation']);
+        if ($publication?->publication === null) {
             return false;
         }
-        $visible = ProfileDocument::visible(ProfileDocument::stored($publication), false);
+        $visible = ProfileDocument::visible(ProfileModeration::publication($publication), false);
         $cards = array_filter($visible['cards'] ?? [], static fn ($card) =>
             in_array($reference->attachment_id, ShowcaseContent::imageIds(['cards' => [$card]]), true));
         $targets = $this->availableTemplates($cards);
@@ -342,6 +408,7 @@ final readonly class Profiles
     {
         $id = (string) $event->user->id;
         $this->db->transaction(function () use ($id): void {
+            $this->history->forget((int) $id);
             foreach (['profile-draft', 'profile', 'profile-showcase'] as $scope) {
                 $this->references->replace($scope, $id, Kind::Image, [], null);
             }

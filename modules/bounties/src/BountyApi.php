@@ -22,6 +22,10 @@ final class BountyApi extends Api
         $id = isset($route['id']) ? Input::id($route['id'], 'id') : null;
         if (!isset($route['admin'])) {
             $actor->assertCan('viewForum');
+            if ($action === 'inbox') {
+                [$rows, $next] = $this->bounties->inbox($actor, $query, $this->tokens);
+                return $this->response($rows, meta: ['nextCursor' => $next]);
+            }
             return $this->response(match ($action) {
                 'options' => $this->options($actor, $query),
                 'award' => $this->bounties->award($actor, $id, $body),

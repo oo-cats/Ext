@@ -8,38 +8,72 @@
 
   window.ExtPostTemplates = {
     load: loadTemplate,
-    baseline: composer => editors.get(composer.fields)?.baseline,
-    restore(composer) {
+    touch(composer) {
       const state = editors.get(composer.fields);
-      if (state) state.touched = true;
+      if (state && !state.applying) state.touched = true;
+    },
+    touched: composer => !!editors.get(composer.fields)?.touched,
+    baseline: composer => editors.get(composer.fields)?.baseline,
+    digest: composer => editors.get(composer.fields)?.digest,
+    restore(composer, digest) {
+      const state = editors.get(composer.fields);
+      if (!state) return;
+      state.touched = true;
+      if (digest !== undefined) state.digest = digest;
     },
   };
 
-  function loadTemplate(composer) {
+  async function loadTemplate(composer) {
     const fields = composer.fields;
     const state = editors.get(fields);
-    if (!state || state.touched || fields.content() !== state.baseline || !app.session.user) return;
+    const user = app.session.user;
+    if (!state || !user || state.touched || fields.extWikiProposal) return;
+    const types = window.ExtDocumentTypes;
+    const current = () => editors.get(fields) === state && composer.fields === fields && !state.touched
+      && app.session.user === user && !fields.extWikiProposal && !composer.editor?.composing
+      && !window.ExtImagePaste?.pending(composer);
+    let context = types.contextFor(composer);
+    if (context.status === 'loading') {
+      if (!await types.whenReady() || !current()) return;
+      context = types.contextFor(composer);
+    }
+    if (context.status !== 'ready' || context.action !== 'discussion') return;
+    const { selection } = context;
     const signature = tagSignature(fields);
-    if (state.signature === signature) return state.pending;
-    state.signature = signature;
-    const version = ++state.request;
-    const current = () => editors.get(fields) === state && fields === composer.fields && !state.touched
-      && state.request === version && tagSignature(fields) === signature && fields.content() === state.baseline;
+    const key = selection + ':' + signature;
+    if (state.key === key) return state.pending;
+    if (!current() || fields.content() !== state.baseline) return;
+    state.key = key;
+    const request = ++state.request;
+    const valid = () => {
+      if (!current() || state.request !== request || tagSignature(fields) !== signature) return false;
+      const now = types.contextFor(composer);
+      return now.status === 'ready' && now.selection === selection && fields.content() === state.baseline;
+    };
 
     state.pending = (async () => {
       try {
-        const { data } = await api('/post-templates?tagIds=' + encodeURIComponent(signature));
-        const source = typeof data.source === 'string' ? data.source.replace(/\r\n?/g, '\n') : null;
-        if (!current() || source === null || source === state.baseline) return;
+        const { data } = await api('/post-templates?tagIds=' + encodeURIComponent(signature), 'GET', undefined, {
+          showError: () => false,
+        });
+        if (!valid()) return;
+        if (data.selection !== selection) {
+          types.reload();
+          return;
+        }
+        if (typeof data.source !== 'string') return;
+        const source = data.source.replace(/\r\n?/g, '\n');
         await composer.editorReady();
-        if (!current() || !composer.editor) return;
+        if (!valid() || !composer.editor) return;
 
         const focus = document.activeElement;
         const previous = state.baseline;
-        state.baseline = source;
         state.applying = true;
         try {
-          composer.editor.insertBetween(0, previous.length, state.baseline, false);
+          if (previous !== source) composer.editor.insertBetween(0, previous.length, source, false);
+          state.baseline = source;
+          state.digest = source ? data.templateDigest ?? '0'.repeat(64) : null;
+          window.ExtDrafts?.templateBaseline(composer, previous, source);
         } finally {
           state.applying = false;
           if (focus?.isConnected && focus !== document.body && focus !== document.activeElement) {
@@ -47,8 +81,11 @@
           }
         }
         m.redraw();
-      } catch {
-        // Post type conflicts are displayed by the existing tag resolver.
+      } catch (error) {
+        if (!valid()) return;
+        const code = error?.response?.errors?.[0]?.code;
+        if (['conflicting_type_tags', 'document_creation_paused', 'document_type_unavailable'].includes(code)) types.reload();
+        else app.alerts.show({ type: 'warning' }, '未能读取新帖模板。可以继续撰写正文。');
       }
     })();
     return state.pending;
@@ -61,7 +98,8 @@
       extend(prototype, 'oninit', function () {
         const fields = this.extTemplateFields = this.composer.fields;
         const baseline = fields.content();
-        editors.set(fields, { baseline, touched: !!baseline || !!this.attrs.extDraftId, request: 0 });
+        const digest = baseline && !this.attrs.extWikiProposal ? '0'.repeat(64) : null;
+        editors.set(fields, { baseline, digest, touched: !!baseline || !!this.attrs.extDraftId || !!this.attrs.extWikiProposal, request: 0 });
       });
       extend(prototype, 'oncreate', function () { loadTemplate(this.composer); });
       extend(prototype, 'onupdate', function () { loadTemplate(this.composer); });
@@ -77,7 +115,7 @@
     registry.onLoad('core', 'common/components/TextEditor', module => {
       extend((module.default ?? module).prototype, 'buildEditorParams', function (params) {
         const state = this.attrs.composer && editors.get(this.attrs.composer.fields);
-        if (!state) return;
+        if (!state || this.kernel) return;
         const oninput = params.oninput;
         params.oninput = value => {
           if (!state.applying) state.touched = true;

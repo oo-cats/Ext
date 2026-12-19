@@ -15,7 +15,6 @@ use Illuminate\Database\Query\Builder;
 use Laminas\Diactoros\Response\EmptyResponse;
 use Laminas\Diactoros\Response\JsonResponse;
 use Local\Ext\Attachments\Audio;
-use Local\Ext\Attachments\FolderTree;
 use Local\Ext\Attachments\Kind;
 use Local\Ext\Attachments\References;
 use Local\Ext\Common\ApiError;
@@ -29,7 +28,7 @@ final readonly class Library implements RequestHandlerInterface
     private const QUEUE_LIMIT = 200;
 
     public function __construct(private ConnectionInterface $db, private Audio $audio, private Playlist $playlists,
-        private References $attachments, private FolderTree $folders, private FolderPlaylists $folderPlaylists,
+        private References $attachments, private FolderPlaylists $folderPlaylists,
         private PlayerSettings $playerSettings) {}
 
     public function handle(ServerRequestInterface $request): ResponseInterface
@@ -61,15 +60,6 @@ final readonly class Library implements RequestHandlerInterface
             $folder = Input::id($request->getAttribute('routeParameters')['folder'], 'folderId');
 
             return $this->json(['items' => $this->folderPlaylists->preview($owner, $folder)]);
-        }
-        if ($route === 'ext.music.paths') {
-            $body = Input::object($request->getParsedBody(), '/');
-            Input::fields($body, ['path', 'kind'], ['path']);
-            $kind = Input::option($body['kind'] ?? 'all', 'kind', ['all', 'audio']);
-            $path = Input::text($body['path'], 'path', (FolderTree::MAX_DEPTH + 1) * 256);
-            $tracks = $this->db->table('ext_music_tracks')->select('id', 'title');
-
-            return $this->json(['data' => $this->folders->suggest($owner, $path, Kind::tryFrom($kind), $tracks)]);
         }
         if ($route === 'ext.music.tracks.update') {
             return $this->updateTrack($owner, $request->getAttribute('routeParameters')['id'],
@@ -150,7 +140,7 @@ final readonly class Library implements RequestHandlerInterface
         return $this->db->table('ext_attachments as audio')
             ->leftJoin('ext_attachment_entries as entry', 'entry.attachment_id', '=', 'audio.id')
             ->leftJoin('ext_music_tracks as track', 'track.id', '=', 'audio.id')
-            ->whereIn('audio.id', $ids)->where('audio.kind', Kind::Audio->value)->whereNull('audio.trashed_at')
+            ->whereIn('audio.id', $ids)->where('audio.kind', Kind::Audio->value)->whereNull('audio.trashed_at')->whereNull('audio.restricted_at')
             ->select('audio.id')
             ->selectRaw("COALESCE($title, $name, $filename, '音频') AS title, COALESCE($artist, '') AS artist");
     }
@@ -163,7 +153,8 @@ final readonly class Library implements RequestHandlerInterface
         }
         if ($choice !== 'random') {
             try {
-                return $this->playlists->read($actor, $choice)['tracks'];
+                return array_values(array_filter($this->playlists->read($actor, $choice)['tracks'],
+                    static fn ($track) => $track['streamUrl'] !== null));
             } catch (ModelNotFoundException) {
                 return [];
             }

@@ -53,7 +53,7 @@ export function createStyleCanvas(grapesjs, canvas, inspector, config) {
     .map(link => link.href).filter(href => href.startsWith(location.origin + '/'));
   const editor = grapesjs.init({
     container: canvas, height: '100%', width: 'auto',
-    fromElement: false, storageManager: false, noticeOnUnload: false,
+    fromElement: false, storageManager: false, telemetry: false, noticeOnUnload: false,
     panels: { defaults: [] }, assetManager: { upload: false },
     deviceManager: { devices: sizes }, selectorManager: { componentFirst: false, states: [] },
     canvas: { styles, scripts: [] },

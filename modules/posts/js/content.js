@@ -6,7 +6,7 @@
   const stateReaders = new WeakMap();
   const headingSelector = 'h1, h2, h3, h4, h5, h6';
   const ignoredHeadings = 'blockquote, pre, [hidden], details:not([open])';
-  const chapterHash = /^#ext-toc-\d+-\d+$/;
+  const chapterHash = /^#[A-Za-z][A-Za-z0-9_-]{0,79}$/;
   const narrow = matchMedia('(max-width: 991px)');
   let mountNumber = 0;
 
@@ -44,8 +44,15 @@
     const included = new Set(all.filter(heading => !heading.closest(ignoredHeadings) && heading.textContent.trim()));
     const highest = [...included].reduce((level, heading) => Math.min(level, Number(heading.tagName[1])), 6);
     all.forEach((heading, index) => {
+      const tail = heading.lastChild;
+      const named = tail?.nodeType === Node.TEXT_NODE && tail.textContent.match(/\s+\{#([A-Za-z][A-Za-z0-9_-]{0,79})\}\s*$/);
+      if (named && !targets.has(named[1])) {
+        tail.textContent = tail.textContent.slice(0, named.index);
+        heading.dataset.extAnchor = named[1];
+        heading.id = 'ext-heading-' + anchor + '-' + named[1];
+      }
       heading.id ||= 'ext-toc-' + anchor + '-' + (index + 1);
-      const id = sharedId ? 'ext-toc-' + sharedId + '-' + (index + 1) : heading.id;
+      const id = heading.dataset.extAnchor ?? (sharedId ? 'ext-toc-' + sharedId + '-' + (index + 1) : heading.id);
       targets.set(id, heading);
       heading.classList.add('ExtPosts-tocTarget');
       if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1;
@@ -412,13 +419,19 @@
     const published = discussion && streamNode && !context.preview;
     record = { root, first: root.firstChild, source: post?.contentHtml(), inline: new Map() };
     bodies.set(root, record);
-    if (!slots.length) return;
+    const html = context.preview ? null : record.source;
+    const hasBlocks = root.querySelector('.ExtDoc-start, .ExtDoc-reference, .ExtDoc-block');
+    if (!hasBlocks && !slots.length && !(html ?? root.textContent).includes('{#') && !root.querySelector('[data-ext-anchor], [id^="p-"]')) return;
     Object.assign(record, indexHeadings(root, context.anchor, published ? post.id() : undefined));
     record.floor = post?.number();
     record.permalink = published ? app.route.discussion(discussion, post.number()) : '';
     record.reader = published ? readers.get(streamNode) : undefined;
+    if (hasBlocks) window.ExtDocumentBlocks(root, record, context.anchor, (target, href) => {
+      if (record.reader) record.reader.jump(record, target, href, true);
+      else scrollToHeading(target, null);
+    });
     for (const slot of slots) record.inline.set(slot, mountInline(record, slot, previous?.inline.get(slot)));
-    if (record.entries.length) record.reader?.add(record);
+    if (slots.length && record.entries.length) record.reader?.add(record);
   }
 
   function decorate(root, context, post, force = false) {
@@ -428,9 +441,11 @@
 
   function restore(reader, href, within = reader.stream.element) {
     const hash = new URL(href).hash;
+    const floor = Number(new URL(href).pathname.match(/\/d\/[^/]+(?:\/(\d+))?\/?$/)?.[1] ?? 1);
     for (const body of within.querySelectorAll('.Post-body')) {
       const record = bodies.get(body);
-      const heading = record?.targets?.get(hash.slice(1));
+      if (record?.floor !== floor) continue;
+      const heading = record.targets?.get(hash.slice(1)) ?? (/^#p-[a-f0-9]{16}$/.test(hash) ? body.querySelector(hash) : null);
       if (heading) {
         reader.jump(record, heading, href, false);
         return true;
@@ -439,7 +454,6 @@
     return false;
   }
 
-  document.addEventListener('ext:render-post-markup', ({ detail: { root, ...context } }) => decorate(root, context));
   document.addEventListener('ext:reveal-post-heading', event => {
     const { root, href } = event.detail;
     const reader = readers.get(root.closest('.PostStream'));
@@ -449,6 +463,38 @@
   app.initializers.add('local-ext-formatted-content', () => {
     const registry = flarum.reg;
     const { extend, override } = registry.get('core', 'common/extend');
+    class PostPreviewModal extends registry.get('core', 'common/components/Modal') {
+      className() { return 'ExtWiki-previewModal Modal--large'; }
+      title() { return '预览'; }
+      content() {
+        return m('.Modal-body', m(registry.get('core', 'forum/components/ComposerPostPreview'), {
+          className: 'Post-body ExtWiki-draftPreview', composer: this.attrs.composer,
+        }));
+      }
+    }
+    // The caller supplies an authorized snapshot. The store always holds the live post.
+    window.ExtCommunity.readingPost = ({ post, title, revision, html, source, context, ready }) => {
+      const current = post ? window.ExtPostTheme?.activeTheme(post) : undefined;
+      const theme = current?.targetVersion === 2 ? current : undefined;
+      const watch = ({ dom }) => window.ExtStylePostRender?.watch(dom, theme);
+      const mount = ({ dom }) => {
+        if (html == null) s9e.TextFormatter.preview(source, dom);
+        registry.get('core', 'forum/utils/labelDiscussionLinks')(dom);
+        decorate(dom, { ...context, anchor: 'reading-' + (++mountNumber), preview: true }, undefined, true);
+        ready?.(dom);
+      };
+      return m('article.Post.CommentPost.ExtReview-article', {
+        className: theme ? 'ExtStyle-themeBoundary' : '', 'data-ext-post-theme': !theme ? current?.versionId : undefined,
+      }, m('.Post-container', {
+        ...(theme && window.ExtStylePostRender.scope(theme.versionId, 'post', undefined, theme.variant)),
+        oncreate: watch, onupdate: watch, onremove: ({ dom }) => window.ExtStylePostRender?.watch(dom),
+      }, [
+        title && m('h2', title),
+        m('div', [m('.Post-body.ExtWiki-reviewPreview', { key: revision, oncreate: mount }, html == null ? [] : m.trust(html))]),
+      ]));
+    };
+    window.ExtCommunity.previewPost = composer => app.modal.show(PostPreviewModal, { composer });
+
     registry.onLoad('core', 'forum/components/DiscussionPage', module => {
       const prototype = (module.default ?? module).prototype;
       extend(prototype, 'sidebarItems', items => items.add('ext-toc', m('.ExtPosts-tocRailHost'), -101));
@@ -471,9 +517,9 @@
         stateReaders.set(this.stream, reader);
         for (const root of this.element.querySelectorAll('.Post-body')) {
           const record = bodies.get(root);
-          if (!record?.entries?.length) continue;
+          if (!record?.targets) continue;
           record.reader = reader;
-          reader.add(record);
+          if (record.inline.size && record.entries.length) reader.add(record);
         }
       });
       extend(prototype, 'onremove', function (_, vnode) {
@@ -512,10 +558,11 @@
         if (!body) return;
         const post = this.attrs.post;
         const discussion = post.discussion();
-        const isWiki = post.number() === 1 && discussion?.attribute('extDocumentType') === 'wiki';
+        const type = post.number() === 1 && discussion?.attribute('extDocumentType');
+        const isWiki = type === 'wiki';
         const anchor = body.closest('.ExtReply-item')
           ? (this.extContentAnchor ??= `nested-${post.id()}-${++mountNumber}`) : post.id();
-        decorate(body, { anchor, entry: isWiki ? discussion.id() : null, isWiki, postId: post.id() }, post);
+        decorate(body, { anchor, entry: isWiki ? discussion.id() : null, isWiki, isArticle: type === 'article', postId: post.id() }, post);
       };
       extend(prototype, 'oncreate', refresh);
       extend(prototype, 'onupdate', refresh);
@@ -535,7 +582,7 @@
           const composer = this.attrs.composer;
           const wiki = window.ExtWikiPostPreview?.(composer);
           if (wiki && wiki.source !== wiki.wikiPreview.content) {
-            s9e.TextFormatter.preview(wiki.source, root);
+            window.ExtWriting.preview(wiki.source, root);
             registry.get('core', 'forum/utils/labelDiscussionLinks')(root);
           } else {
             render();

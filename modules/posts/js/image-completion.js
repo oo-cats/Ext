@@ -5,6 +5,8 @@
     className: 'ExtPosts-image-suggestions',
     label: '图片布局',
     choices: [
+      ['width', '60% align=center', '居中展示'],
+      ['width', '240px float=right', '右侧环绕'],
       ['width', '', '宽度'],
       ['height', '', '高度'],
       ['align', '', '对齐'],

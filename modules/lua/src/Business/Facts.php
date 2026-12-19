@@ -10,7 +10,6 @@ use Flarum\Discussion\Discussion;
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Local\Ext\Lua\Context;
 use Local\Ext\Lua\Failure;
 use Local\Ext\Lua\Workflow;
 use Local\Ext\Wiki\WikiPost;
@@ -30,16 +29,15 @@ final readonly class Facts
             ->find((int) $id);
     }
 
-    public function acknowledgement(Context $context, string $topicId): array
+    public function acknowledgement(User $subject, string $topicId, string $asOf): array
     {
-        $subject = $this->subject($context);
-        if ($subject === null || $this->visibleTopic($subject, $topicId) === null) {
+        if ($subject->isGuest() || $this->visibleTopic($subject, $topicId) === null) {
             return ['state' => 'unknown', 'reason' => 'subject_or_topic_unavailable'];
         }
         $confirmed = $this->db->table('ext_lua_acknowledgements')->where([
             'discussion_id' => $topicId,
             'user_id' => $subject->id,
-        ])->where('accepted_at', '<=', self::sqlTime($context->asOf))->exists();
+        ])->where('accepted_at', '<=', $asOf)->exists();
 
         return ['state' => $confirmed ? 'met' : 'unmet', 'reason' => $confirmed ? 'acknowledged' : 'not_acknowledged'];
     }
@@ -64,44 +62,20 @@ final readonly class Facts
         });
     }
 
-    public function contribution(Context $context, string $scope, int $minimum): array
+    public function subject(User $actor, string $id): ?User
     {
-        $subject = $this->subject($context);
-        if ($subject === null) {
-            return ['state' => 'unknown', 'reason' => 'subject_unavailable'];
-        }
-        $wiki = WikiPost::browsableDiscussions($subject);
-        if ($scope !== 'all') {
-            if (self::id($scope) === null || !(clone $wiki)->whereKey($scope)->exists()) {
-                return ['state' => 'unknown', 'reason' => 'wiki_scope_unavailable'];
-            }
-            $wiki->whereKey($scope);
-        }
-        $bounds = self::window($context);
-        $count = $this->db->table('ext_lua_wiki_contributions')->where('user_id', $subject->id)
-            ->whereIn('discussion_id', $wiki->select('discussions.id'))
-            ->when($bounds['from'], static fn ($query, $from) => $query->where('occurred_at', '>=', $from))
-            ->when($bounds['until'], static fn ($query, $until) => $query->where('occurred_at', '<', $until))
-            ->where('occurred_at', '<=', $bounds['as_of'])->count();
-
-        return self::countVerdict($count, $minimum);
-    }
-
-    public function subject(Context $context): ?User
-    {
-        $id = $context->subjectId;
-        if ($id === null || self::id($id) === null) {
+        if (self::id($id) === null) {
             return null;
         }
-        if ($id === (string) $context->actor->id) {
-            return $context->actor;
+        if ($id === (string) $actor->id) {
+            return $actor;
         }
         // Current business identity is fixed by the host. Only a management actor may look up another user.
-        if (!$context->actor->isAdmin()) {
+        if (!$actor->isAdmin()) {
             return null;
         }
 
-        return User::query()->whereVisibleTo($context->actor)->find((int) $id);
+        return User::query()->whereVisibleTo($actor)->find((int) $id);
     }
 
     public static function id(string $input): ?int
@@ -119,13 +93,12 @@ final readonly class Facts
         return $time->format('Y-m-d H:i:s');
     }
 
-    public static function window(Context $context): array
+    public static function window(string $asOf, array $period): array
     {
-        $period = $context->data['period'] ?? [];
         $window = [
             'from' => isset($period['from']) ? self::sqlTime($period['from']) : null,
             'until' => isset($period['until']) ? self::sqlTime($period['until']) : null,
-            'as_of' => self::sqlTime($context->asOf),
+            'as_of' => $asOf,
         ];
         if ($window['from'] !== null && $window['until'] !== null && $window['from'] >= $window['until']) {
             throw new Failure('invalid_activity_period');

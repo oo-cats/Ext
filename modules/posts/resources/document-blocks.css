@@ -1,0 +1,34 @@
+.ExtDoc-block {
+  margin-block: 1.2em;
+  padding: .85em 1.1em;
+  border-inline-start: 3px solid var(--primary-color);
+  border-radius: .35em;
+  background: color-mix(in srgb, var(--primary-color) 6%, transparent);
+  overflow-wrap: anywhere;
+}
+.ExtDoc-block[data-kind="warning"] {
+  border-inline-start-color: #cf922b;
+  background: color-mix(in srgb, #cf922b 9%, transparent);
+}
+.ExtDoc-block[data-kind="proof"] {
+  background: none;
+  border-inline-start-color: var(--muted-color);
+}
+.ExtDoc-block:is([data-kind="figure"],[data-kind="table"]) {
+  border: 1px solid var(--control-bg);
+  background: none;
+}
+.ExtDoc-block > .ExtDoc-label { margin: 0 0 .55em; font-size: .95em; }
+.ExtDoc-block > :last-child { margin-block-end: 0; }
+.ExtDoc-block[data-kind="equation"] > :not(.ExtDoc-label) {
+  text-align: center;
+  font-family: math, "Cambria Math", "STIX Two Math", serif;
+  font-size: 1.13em;
+}
+.ExtDoc-block[data-kind="reference"] {
+  border-inline-start-color: var(--muted-color);
+  font-size: .95em;
+}
+.Composer .ExtDoc-start::after { content: '（缺少结束行 :::）'; color: var(--muted-color); }
+.ExtDoc-reference { overflow-wrap: anywhere; }
+.ExtDoc-reference:not(:has(a)) { color: var(--muted-color); }

@@ -18,6 +18,7 @@
   justify-content: flex-end;
   gap: .5rem;
 }
+.ExtTasksAdmin .ExtAdmin-toolbar.ExtTasksAdmin-filter { align-items: end; }
 .ExtTasksAdmin .ExtTasksAdmin-filter .ExtCommunity-field {
   flex: 0 1 10rem;
   margin: 0;
@@ -37,7 +38,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 .75rem;
-  align-items: center;
+  align-items: end;
 }
 .ExtTasksAdmin :is(.ExtTasksAdmin-discussionSearch, .ExtTasksAdmin-groupName) {
   display: flex;
@@ -91,7 +92,7 @@
   border-top: 1px solid var(--control-bg);
   background: var(--body-bg);
 }
-.ExtTasksAdmin :is(.ExtTasksAdmin-binding, .ExtTasksAdmin-tool) {
+.ExtTasksAdmin .ExtTasksAdmin-binding {
   min-inline-size: 0;
   margin: .6rem 0;
   border: 0;
@@ -232,3 +233,5 @@
   font-size: .92em;
   color: var(--muted-color);
 }
+.ExtTasksAdmin-amount { min-width: 0; }
+.ExtTasksAdmin-amount [aria-invalid=true] { border-color: var(--validation-error-color, #ad3029); }

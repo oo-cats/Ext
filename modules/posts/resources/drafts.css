@@ -1,4 +1,4 @@
-.ExtDraft-box { padding-block: 1.25rem 2rem; }
+.ExtDraft-box > .ExtPage-heading { margin-block-end: .75rem; }
 .ExtDraft-rows { list-style: none; margin: 0 0 .8rem; padding: 0; }
 .ExtDraft-row {
   display: grid;
@@ -16,4 +16,6 @@
 .ExtDraft-recoveryActions { margin-block-start: .75rem; }
 @media (max-width: 680px) {
   .ExtDraft-row { grid-template-columns: minmax(0, 1fr); }
+  .ExtDraft-rowActions { justify-content: flex-end; }
+  .ExtDraft-rowActions .Button { min-block-size: 44px; }
 }

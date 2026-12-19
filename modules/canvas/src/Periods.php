@@ -10,10 +10,11 @@ use Flarum\Settings\SettingsRepositoryInterface;
 use Flarum\User\User;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
+use Local\Ext\Common\RevisionHistory;
 
 final readonly class Periods
 {
-    public function __construct(private Board $boards, private SettingsRepositoryInterface $siteSettings) {}
+    public function __construct(private Board $boards, private SettingsRepositoryInterface $siteSettings, private RevisionHistory $history) {}
 
     public function period(object $board, string $id, bool $lock = false): object
     {
@@ -126,10 +127,13 @@ final readonly class Periods
             'close_kind' => $boundary === null ? 'manual' : 'scheduled', 'scheduled_boundary_at' => $boundary,
             'sealed_revision' => $board->head_revision, 'archive_head_revision' => $board->head_revision,
             'archive_visible_revision' => $ready ? $board->head_revision : null, 'archive_render_due' => $ready ? null : $now]);
+        $this->history->publish('canvas.archive', (string) $period->id, [
+            'boardId' => (string) $board->id, 'revision' => (int) $board->head_revision,
+        ], $actor?->id, $now);
         $layers = $this->boards->table('layers')->where('board_id', $board->id)->where('period_id', $period->id)->whereNotNull('active_revision');
         $authors = (clone $layers)->distinct()->pluck('author_id')->all();
         $danmakuAuthors = $this->boards->table('danmaku')->where('period_id', $period->id)->whereNotNull('author_id')
-            ->whereIn('seq', $this->boards->table('danmaku_likes')->where('period_id', $period->id)->select('seq'))
+            ->where('visibility', 'visible')
             ->distinct()->pluck('author_id')->all();
         $this->boards->discardCurrentDrafts($board);
         $layers->update(['active_revision' => null, 'position' => null]);
@@ -164,7 +168,12 @@ final readonly class Periods
         $now = $this->boards->databaseNow();
         $target = $this->boards->recordRevision($board, $actor, 'archive_remove', Input::decode($revision->settings), $manifest,
             (string) $period->id, (int) $revision->generation, (string) $revision->revision, $now);
+        $this->history->publish('canvas.archive', (string) $period->id, [
+            'boardId' => (string) $board->id, 'revision' => (int) $target,
+        ], (int) $actor->id, $now);
         $this->recordRemoval($period, $layer, $actor, $target, $now);
+        $author = $this->boards->table('layers')->where('id', $layer)->value('author_id');
+        $this->boards->factsChanged($board, [(int) $author]);
         $this->boards->table('periods')->where('id', $period->id)->update(['archive_head_revision' => $target,
             'archive_visible_revision' => null, 'archive_render_due' => $now, 'archive_render_error' => null, 'archive_render_token' => null]);
         return ['periodId' => (string) $period->id, 'headRevision' => $target, 'boardRevision' => $target, 'renderState' => 'pending'];

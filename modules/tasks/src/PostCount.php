@@ -19,7 +19,7 @@ final readonly class PostCount implements TaskCondition
 
     public function definition(): array
     {
-        return ['typeKey' => self::TYPE, 'typeVersion' => 1, 'label' => '自己发布的帖子数',
+        return ['typeKey' => self::TYPE, 'typeVersion' => 1, 'readableProgress' => true, 'label' => '自己发布的帖子数',
             'paramsSchema' => ['type' => 'object', 'properties' => [
                 'metric' => ['enum' => ['first', 'all', 'replies'], 'default' => 'all'],
                 'minimum' => ActivityCount::minimum('最低帖子篇数'),

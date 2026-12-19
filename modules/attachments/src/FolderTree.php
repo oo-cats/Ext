@@ -15,7 +15,7 @@ final readonly class FolderTree
     public const MAX_FOLDERS = 512;
     public const MAX_DEPTH = 12;
 
-    public function __construct(private ConnectionInterface $db, private Quota $quota) {}
+    public function __construct(private ConnectionInterface $db, private Quota $quota, private ?AudioTitles $titles = null) {}
 
     public static function id(mixed $value): string
     {
@@ -183,7 +183,7 @@ final readonly class FolderTree
     }
 
     /** An optional projection provides display titles for audio files that have music metadata. */
-    public function suggest(int $owner, string $path, ?Kind $kind, ?Builder $audio = null): array
+    public function suggest(int $owner, string $path, ?Kind $kind): array
     {
         if (!str_starts_with($path, '/') || !mb_check_encoding($path, 'UTF-8')) {
             Input::bad('path');
@@ -206,7 +206,7 @@ final readonly class FolderTree
 
         $matches = $this->entries($owner)->where('folder_id', $folder)
             ->leftJoin('ext_attachments as asset', 'asset.id', '=', 'ext_attachment_entries.attachment_id')
-            ->whereNull('asset.trashed_at');
+            ->whereNull('asset.trashed_at')->whereNull('asset.restricted_at');
         if ($prefix !== '') {
             $matches->whereRaw("name LIKE ? ESCAPE '!'", [AttachmentName::pattern($prefix, true)]);
         }
@@ -214,8 +214,8 @@ final readonly class FolderTree
             $matches->where(static fn (Builder $query) => $query->whereNull('attachment_id')->orWhere('asset.kind', $kind->value));
         }
         $columns = ['ext_attachment_entries.id', 'name', 'attachment_id', 'asset.kind'];
-        if ($audio !== null) {
-            $matches->leftJoinSub($audio, 'track', 'track.id', '=', 'asset.id');
+        if ($this->titles && ($kind === null || $kind === Kind::Audio)) {
+            $matches->leftJoinSub($this->titles->query($this->db), 'track', 'track.id', '=', 'asset.id');
             $columns[] = 'track.title as track_title';
         }
 

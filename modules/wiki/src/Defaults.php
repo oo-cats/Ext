@@ -45,8 +45,6 @@ extra: {}
 
 {{infobox}}
 
-{{collection}}
-
 {{tags}}
 
 [toc]

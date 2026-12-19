@@ -48,6 +48,9 @@ foreach ([
     ['patch', $session.'/{action:seats}/{seat:[a-f0-9]{32}}', 'renew'],
     ['delete', $session.'/{action:seats}/{seat:[a-f0-9]{32}}', 'leave'],
     ['get', $session.'/{action:snapshot}', 'snapshot'],
+    ['get', $session.'/{action:members}', 'members'],
+    ['post', $session.'/{action:removals}', 'removals'],
+    ['delete', $session.'/{action:restrictions}/{restriction:[a-f0-9]{32}}', 'lift-restriction'],
     ['put', $board.$layer.'/{action:like}', 'like'],
     ['delete', $board.'/{action:layers}/{layer:[1-9][0-9]*}', 'remove-own'],
     ['post', $draft.'/{action:media}', 'media'],
@@ -99,6 +102,9 @@ foreach ([
 $api->post('/ext/canvas/internal/{internal:redeem|control}', 'ext.canvas.internal', InternalApi::class);
 
 return [
+    (new \Local\Ext\Common\Extend\Revisions())->type('canvas.board', '画板', unavailable: 'revision_use_canvas_controls')
+        ->type('canvas.layer', '画板图层', unavailable: 'revision_use_canvas_controls')
+        ->type('canvas.archive', '画板归档', unavailable: 'revision_use_canvas_controls'),
     $api,
     (new Extend\ApiResource(ForumResource::class))->fields(ForumFields::class),
     (new Extend\Event())->listen(\Flarum\User\Event\Deleted::class, \Local\Ext\Canvas\Accounts::class),
@@ -106,8 +112,7 @@ return [
     (new Scripting())->provider(LuaCanvas::class),
     (new Extend\Console())->command(WorkCommand::class)->schedule(WorkCommand::class, static fn (ScheduledEvent $event) => $event->everyMinute()->withoutOverlapping()),
     (new Extend\Console())->command(RolloverCommand::class)->schedule(RolloverCommand::class, static fn (ScheduledEvent $event) => $event->everyMinute()->withoutOverlapping()),
-    (new Extend\Frontend('forum'))->js(__DIR__.'/js/dist/brush.js'),
-    (new Extend\Frontend('forum'))->js(__DIR__.'/js/dist/interaction.js'),
+    (new Extend\Frontend('forum'))->jsDirectory(__DIR__.'/js/dist')->jsDirectory(__DIR__.'/js/editor'),
     (new Extend\Frontend('forum'))->js(__DIR__.'/js/live-client.js'),
     (new Extend\Frontend('forum'))->js(__DIR__.'/js/danmaku.js'),
     (new Extend\Frontend('forum'))->js(__DIR__.'/js/banner.js'),

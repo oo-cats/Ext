@@ -19,7 +19,7 @@ final readonly class DecisionRunner
     {
         $hookVersion = (int) $binding->hook_version;
         $hook = $this->registry->workflowHookDefinition($binding->hook, $hookVersion);
-        $published = $this->library->version($binding->script, (int) $binding->version, 2);
+        $published = $this->library->version($binding->script, (int) $binding->version);
         $apis = Library::decode($published->apis);
         $grant = Library::decode($binding->grant_json);
         $run = (object) ['binding' => $binding->key, 'scope' => $scope, 'as_of' => $asOf === null ? Library::time() : str_replace(['T', 'Z'], [' ', ''], $asOf)];
@@ -53,7 +53,7 @@ final readonly class DecisionRunner
             Schema::check($output, $definition['output']);
 
             return $output;
-        }, 0.75, true);
+        }, 0.75);
         Schema::check($result, $hook['output'], 0, true);
 
         return json_decode(Runner::encode($result), true, 24, JSON_THROW_ON_ERROR);

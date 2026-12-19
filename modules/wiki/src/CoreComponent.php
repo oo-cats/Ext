@@ -16,6 +16,7 @@ final readonly class CoreComponent implements WikiComponent
     {
         $properties = match ($this->key) {
             'infobox' => ['image' => ['type' => 'string', 'default' => 'on', 'enum' => ['on', 'off']]],
+            'collection' => ['mode' => ['type' => 'string', 'enum' => Collection::TRACKING]],
             default => [],
         };
 
@@ -38,7 +39,6 @@ final readonly class CoreComponent implements WikiComponent
                     ($request['params']['image'] ?? 'on') === 'off' ? null : ($request['image'] ?? null)),
                 'tags' => ['items' => KeywordTags::read($this->container->make(EntryFields::class)->read($entry))],
                 'cover' => ['image' => $request['image'] ?? null, 'title' => $entry->title],
-                'ratings' => $this->container->make(EntryRatings::class)->summary($entry, $viewer),
                 // The private CollectionApi provides the viewer's state separately.
                 'collection' => [],
                 'related' => $this->container->make(EntryRelations::class)->related($entry, $viewer, $cursor),

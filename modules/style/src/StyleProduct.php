@@ -12,10 +12,11 @@ use Local\Ext\Shop\BundleItemProductType;
 use Local\Ext\Shop\DeliveryContext;
 use Local\Ext\Shop\DraftProductType;
 use Local\Ext\Shop\Entitlements;
+use Local\Ext\Shop\GrantableProductType;
 use Local\Ext\Shop\ProductPreview;
 use Local\Ext\Shop\RefundableProductType;
 
-readonly class StyleProduct implements RefundableProductType, DraftProductType, ProductPreview, BundleItemProductType
+readonly class StyleProduct implements RefundableProductType, GrantableProductType, DraftProductType, ProductPreview, BundleItemProductType, \Local\Ext\Shop\InventoryProduct
 {
     public const TYPE = 'style.access';
     protected const LABEL = '个人资料展柜';
@@ -23,6 +24,14 @@ readonly class StyleProduct implements RefundableProductType, DraftProductType, 
     protected const PREVIEW = 'showcase.style';
 
     public function __construct(private Styles $styles, private Entitlements $rights) {}
+
+    public function inventoryMany(User $buyer, array $lines): array
+    {
+        $ids = array_values(array_unique(array_column(array_column($lines, 'delivery'), 'styleVersionId')));
+        $states = static::TARGET_RENDERER === 'showcase' ? $this->styles->showcaseAvailability($buyer, $ids)
+            : $this->styles->postThemeAvailability($buyer, $ids);
+        return array_map(static fn ($line) => ['styleAvailability' => $states[$line['delivery']['styleVersionId'] ?? ''] ?? 'unavailable'], $lines);
+    }
 
     public function definition(): array
     {
@@ -65,6 +74,13 @@ readonly class StyleProduct implements RefundableProductType, DraftProductType, 
         if ($style['archived'] || !empty($style['showcaseTemplate']['archived'])) {
             Input::bad('config/styleVersionId', 'style_unavailable');
         }
+    }
+
+    public function grantTerms(array $config): array
+    {
+        $this->validateVersionSelection($config['styleVersionId']);
+
+        return ['key' => Styles::RIGHT, 'variant' => $config['styleVersionId'], 'days' => $config['days']];
     }
 
     public function inspectMany(User $buyer, array $selections): array
@@ -135,6 +151,11 @@ readonly class StyleProduct implements RefundableProductType, DraftProductType, 
         $receipt = $this->rights->grant($context, Styles::RIGHT, $id, $style['name'], $config['days']);
         $receipt['delivery']['styleVersionId'] = $id;
         return $receipt;
+    }
+
+    public function refundBlocker(DeliveryContext $context, array $receipt): ?string
+    {
+        return $this->rights->refundBlocker($context, $receipt);
     }
 
     public function revoke(DeliveryContext $context, array $receipt): void

@@ -27,7 +27,8 @@
 
 .ExtMusic-rail, .ExtMusic-queue { pointer-events: auto; }
 body:has(#composer .Composer.visible) .ExtMusic { --music-editor-space: 64px; }
-body:has(#composer .Composer.visible.fullScreen) .ExtMusic { --music-editor-space: 88px; }
+/* The full-screen editor owns the viewport. Keep the audio and queue mounted. */
+body:has(#composer .Composer.visible.fullScreen) .ExtMusic { display: none; }
 body:has(#composer .Composer.minimized) .ExtMusic { --music-editor-space: 46px; }
 .ExtMusic-has-track .App-footer { padding-block-end: 72px; }
 .ExtMusic-has-track { scroll-padding-block-end: 72px; }
@@ -154,7 +155,8 @@ body:has(#composer .Composer.minimized) .ExtMusic { --music-editor-space: 46px; 
     display: flex;
     flex-direction: column;
     align-self: flex-start;
-    width: calc(100% - var(--music-size));
+    width: 100%;
+    container: music-queue / inline-size;
     max-height: calc(100vh - var(--music-clearance));
     max-height: ~"min(520px, calc(100dvh - var(--music-clearance)))";
     padding: 4px 10px;
@@ -165,7 +167,7 @@ body:has(#composer .Composer.minimized) .ExtMusic { --music-editor-space: 46px; 
 }
 
 .ExtMusic-queue-header, .ExtMusic-options { display: flex; align-items: center; gap: 4px; }
-.ExtMusic-queue-header h2 { flex: 1; margin: 0; padding-inline-start: 7px; font-size: 14px; }
+.ExtMusic-queue-header h2 { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; margin: 0; padding-inline-start: 7px; font-size: 14px; }
 .ExtMusic-text-button { min-height: 36px; padding: 0 8px; border-radius: 8px; color: var(--music-muted); }
 .ExtMusic-empty { margin: 0; padding: 16px 7px; color: var(--music-muted); }
 .ExtMusic-tracks {
@@ -181,10 +183,24 @@ body:has(#composer .Composer.minimized) .ExtMusic { --music-editor-space: 46px; 
 .ExtMusic-track { display: flex; align-items: center; margin: 1px 0; border-radius: 9px; }
 .ExtMusic-track.is-current { background: var(--music-wash); color: var(--music-ink); }
 .ExtMusic-track .ExtMusic-control { flex-shrink: 0; }
-.ExtMusic-track-select { flex: 1; display: flex; align-items: center; min-width: 0; gap: 4px; min-height: 42px; border-radius: 8px; }
+.ExtMusic-track-actions { display: flex; }
+.ExtMusic-control.ExtMusic-more { display: none; }
+@container music-queue (max-width: 22rem) {
+    .ExtMusic-track { flex-wrap: wrap; }
+    .ExtMusic-track .ExtMusic-control { width: 44px; height: 44px; }
+    .ExtMusic-control.ExtMusic-more { display: inline-grid; }
+    .ExtMusic-track-actions { display: none; flex-basis: 100%; order: 1; justify-content: end; }
+    .ExtMusic-more[aria-expanded=true] + .ExtMusic-track-actions { display: flex; }
+    .ExtMusic-track:has(.ExtMusic-more[aria-expanded=true]) .ExtMusic-track-meta > * {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}
+.ExtMusic-track-select { flex: 1; text-align: start; display: flex; align-items: center; min-width: 0; gap: 4px; min-height: 42px; border-radius: 8px; }
 .ExtMusic-track-number { flex: 0 0 25px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .ExtMusic-options { border-top: 1px solid var(--music-line); padding-block: 2px; }
-.ExtMusic-volume { display: flex; align-items: center; gap: 8px; margin: 0 4px 0 auto; width: 41%; max-width: 145px; }
+.ExtMusic-volume input[type=range] { flex: 1; min-inline-size: 0; }
+.ExtMusic-volume { min-inline-size: 0; display: flex; align-items: center; gap: 8px; margin: 0 4px 0 auto; width: 41%; max-width: 145px; }
 
 .ExtMusic-author-form { display: grid; gap: 10px; }
 .ExtMusic-author-form label { display: grid; gap: 4px; }
@@ -193,6 +209,7 @@ body:has(#composer .Composer.minimized) .ExtMusic { --music-editor-space: 46px; 
 .ExtMusic-registrationActions { display: flex; flex-wrap: wrap; gap: 6px; }
 
 @media (max-width: 767px) {
+    body:has(#composer .Composer.visible:not(.minimized)) .ExtMusic { display: none; }
     body:has(.ExtAttachments-page):not(:has(.Composer.visible, .Composer.minimized)) .ExtMusic {
         --music-size: var(--ext-music-header-size, 44px);
         --music-bottom: auto;

@@ -19,9 +19,9 @@ final class WikiApi extends Api
     private const CARD_SUMMARY_LIMIT = 240;
 
     public function __construct(private readonly Registry $registry, private readonly WikiTypes $types,
-        private readonly EntryFields $fields, private readonly EntryRatings $ratings, private readonly WikiWrites $writes,
+        private readonly EntryFields $fields, private readonly EntryRatings $ratings,
         private readonly Tokens $tokens, private readonly ExtensionManager $extensions, private readonly ConnectionInterface $db,
-        private readonly SearchTerms $terms, private readonly WikiTags $tags, private readonly WikiImages $images) {}
+        private readonly SearchTerms $terms, private readonly WikiTags $tags, private readonly WikiImages $images, private readonly WikiRevisions $revisions) {}
 
     protected function dispatch(User $actor, string $method, array $route, array $query, array $body): JsonResponse
     {
@@ -65,11 +65,20 @@ final class WikiApi extends Api
             return $this->entries($actor, $query);
         }
         $id = Input::id($route['id'], 'id');
-        if ($method === 'PATCH') {
-            return $this->response($this->writes->edit($actor, $id, $body));
-        }
-        $entry = WikiPost::browsableDiscussions($actor)->findOrFail($id);
         $operation = $route['action'] ?? null;
+        $viewer = $actor;
+        if ($operation === 'headings') {
+            Input::fields($query, ['scope']);
+            if (Input::option($query['scope'] ?? 'viewer', 'scope', ['viewer', 'public']) === 'public') {
+                $viewer = new Guest();
+                $viewer->assertCan('viewForum');
+            }
+        }
+        $entry = ($operation === 'edit' ? WikiPost::collaborativeDiscussions($viewer) : WikiPost::browsableDiscussions($viewer))
+            ->findOrFail($id);
+        if ($operation === 'headings') {
+            return $this->response(\Local\Ext\Posts\Documents\DocumentLinks::headings(Metadata::body($entry->firstPost->content, WikiPost::isDiscussion($entry))));
+        }
         if ($operation === 'rating') {
             self::authorize($actor);
             Input::fields($body, ['score'], ['score']);
@@ -81,13 +90,13 @@ final class WikiApi extends Api
                 $locked = WikiPost::browsableDiscussions($actor)->whereKey($id)->sharedLock()->firstOrFail();
                 $this->ratings->save($locked, $actor, $body);
 
-                return $this->ratings->summary($locked, $actor);
+                return $this->ratings->summaries([(int) $id])[$id] + $this->ratings->viewerState($locked, $actor);
             }, 3));
         }
         if ($operation === 'content') {
             return $this->response($this->components($entry, $actor, $query));
         }
-        $type = $this->types->definition($entry);
+        $type = WikiPost::isDiscussion($entry) ? $this->types->definition($entry) : null;
         $first = $entry->firstPost;
         $category = $this->tags->forEntries($actor, [$id])[$id] ?? null;
         if ($operation === 'edit') {
@@ -95,9 +104,13 @@ final class WikiApi extends Api
             $actor->assertCan('edit', $first);
             $tags = !$this->extensions->isEnabled('flarum-tags') ? [] : $entry->tags()->whereVisibleTo($actor)->pluck('tags.id')->map('strval')->all();
 
-            return $this->response(['id' => $id, 'firstPostId' => (string) $first->id, 'title' => $entry->title,
-                'typeKey' => WikiDocument::TYPE, 'typeVersion' => (int) $entry->ext_document_version, 'category' => $category,
-                'revision' => (int) $entry->ext_wiki_revision, 'content' => $first->content, 'fields' => $this->fieldView($entry, $actor, $type),
+            $head = (int) $entry->ext_wiki_head_commit_id;
+            $references = $head ? array_intersect_key($this->revisions->published($entry, $actor, $head)['snapshot'],
+                array_flip(Bibliography::FIELDS)) : [];
+            return $this->response($references + ['id' => $id, 'firstPostId' => (string) $first->id, 'title' => $entry->title,
+                'typeKey' => $entry->ext_document_type, 'typeVersion' => (int) $entry->ext_document_version, 'category' => $category,
+                'revision' => (int) $entry->ext_wiki_revision, 'baseRevisionId' => $entry->ext_wiki_head_commit_id === null ? null : (int) $entry->ext_wiki_head_commit_id,
+                'content' => $first->content, 'fields' => $type ? $this->fieldView($entry, $actor, $type) : [],
                 'fieldSchema' => $type['fieldSchema'] ?? null, 'tagIds' => $tags, 'canChangeType' => false]);
         }
 
@@ -106,12 +119,12 @@ final class WikiApi extends Api
             'canRate' => !$actor->isGuest() && $this->ratings->enabled($entry)]);
     }
 
-    public function showcaseCards(User $actor, ?array $ids, string $search = '', ?string $categorySlug = null,
+    public function showcaseCards(User $actor, ?array $ids, string $search = '', bool $animeGrid = false,
         int $limit = 25, int $offset = 0): array
     {
         $entries = WikiPost::browsableDiscussions($actor);
-        if ($categorySlug !== null) {
-            $this->tags->filterBySlug($entries, $actor, $categorySlug);
+        if ($animeGrid) {
+            $entries->whereNotNull('discussions.ext_wiki_collection_mode');
         }
         if ($ids !== null) {
             $entries->whereIntegerInRaw('discussions.id', $ids);
@@ -120,7 +133,7 @@ final class WikiApi extends Api
                 $query->where('discussions.title', 'like', '%'.addcslashes($search, '\\%_').'%'))
                 ->orderByDesc('discussions.id')->offset($offset)->limit($limit);
         }
-        $columns = ['discussions.id', 'discussions.title', 'discussions.first_post_id'];
+        $columns = ['discussions.id', 'discussions.title', 'discussions.first_post_id', 'discussions.ext_wiki_collection_mode'];
         if ($ids !== null) {
             $columns[] = 'discussions.ext_wiki_fields';
         }
@@ -132,7 +145,8 @@ final class WikiApi extends Api
             $category = $categories[$entry->id] ?? null;
             $image = $images[$entry->first_post_id] ?? null;
             return ['id' => (string) $entry->id, 'title' => $entry->title,
-                'meta' => $category['name'] ?? null, 'categorySlug' => $category['slug'] ?? null, 'image' => $image['src'] ?? null]
+                'meta' => $category['name'] ?? null, 'categoryId' => $category['id'] ?? null,
+                'animeGrid' => $entry->ext_wiki_collection_mode !== null, 'image' => $image['src'] ?? null]
                 + ($ids === null ? [] : ['description' => $this->card($entry, $category, $image, compact: true)['summary']]);
         })->all();
     }
@@ -169,7 +183,8 @@ final class WikiApi extends Api
         }
         Input::fields($params, ['q', 'categoryTagId', 'tags', 'limit', 'cursor', 'view']);
         $directory = isset($params['view']);
-        if ($directory && $params['view'] !== 'directory') {
+        $covers = ($params['view'] ?? null) === 'covers';
+        if ($directory && !$covers && $params['view'] !== 'directory') {
             Input::bad('view');
         }
         $this->filter($entries, $actor, $params);
@@ -177,6 +192,9 @@ final class WikiApi extends Api
             // Keep the ordered discussion scan so MySQL can stop once it has a page of visible matches.
             $id = $this->db->getQueryGrammar()->wrap('discussions.id');
             $entries->selectRaw('STRAIGHT_JOIN '.$id)->addSelect('discussions.title', 'discussions.ext_wiki_fields');
+            if ($covers) {
+                $entries->addSelect('discussions.first_post_id');
+            }
         }
         [$rows, $next] = $this->tokens->page($entries, $params, 'wiki-entries:'.$actor->id, column: 'discussions.id');
         $categories = $this->tags->forEntries($actor, $rows->modelKeys());
@@ -185,7 +203,8 @@ final class WikiApi extends Api
             $counts = [];
             $labels = [];
             $firstPage = !isset($params['cursor']);
-            $items = $rows->map(function (Discussion $entry) use ($categories, $firstPage, &$counts, &$labels): array {
+            $images = $covers ? $this->images->forPosts($actor, $rows->pluck('first_post_id')->all()) : null;
+            $items = $rows->map(function (Discussion $entry) use ($categories, $images, $firstPage, &$counts, &$labels): array {
                 $tags = KeywordTags::read($this->fields->read($entry));
                 if ($firstPage) {
                     foreach ($tags as $tag) {
@@ -195,7 +214,8 @@ final class WikiApi extends Api
                     }
                 }
 
-                return $this->reference($entry) + ['category' => $categories[$entry->id] ?? null, 'tags' => array_slice($tags, 0, 2)];
+                return $this->reference($entry) + ['category' => $categories[$entry->id] ?? null, 'tags' => array_slice($tags, 0, 2)]
+                    + ($images === null ? [] : ['image' => $images[$entry->first_post_id] ?? null]);
             })->all();
             $meta = ['nextCursor' => $next];
             if ($firstPage) {
@@ -349,6 +369,13 @@ final class WikiApi extends Api
                     $item['nextCursor'] = $this->tokens->pack($request['scope'], ['position' => $result['cursor']]);
                 }
                 unset($item);
+            }
+        }
+
+        if (isset($requests['ratings'])) {
+            $state = $this->ratings->viewerState($entry, $actor);
+            foreach ($requests['ratings'] as $request) {
+                $items[$request['requestKey']]['viewer'] = $state;
             }
         }
 

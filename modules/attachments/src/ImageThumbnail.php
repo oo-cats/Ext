@@ -9,7 +9,6 @@ use GdImage;
 final class ImageThumbnail
 {
     private const EDGE = 640;
-    private const PIXELS = 8000000;
 
     /** @param resource $original @return resource|null */
     public static function encode($original, string $mime)
@@ -19,7 +18,7 @@ final class ImageThumbnail
         }
         $bytes = stream_get_contents($original, Kind::Image->limit() + 1);
         $size = is_string($bytes) && strlen($bytes) <= Kind::Image->limit() ? @getimagesizefromstring($bytes) : false;
-        if ($size === false || $size[0] * $size[1] > self::PIXELS) {
+        if ($size === false || $size[0] * $size[1] > RasterImage::MAX_PIXELS) {
             return null;
         }
         $image = @imagecreatefromstring($bytes);

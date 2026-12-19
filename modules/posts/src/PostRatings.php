@@ -6,13 +6,15 @@ namespace Local\Ext\Posts;
 
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
+use Local\Ext\Tasks\PostRechecks;
+use Local\Ext\Tasks\Rechecks;
 use Local\Ext\Common\Api;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
 
 final readonly class PostRatings
 {
-    public function __construct(private ConnectionInterface $db, private PostActivity $activity) {}
+    public function __construct(private ConnectionInterface $db, private PostActivity $activity, private Rechecks $rechecks) {}
 
     public function save(User $actor, string $id, array $input): array
     {
@@ -49,12 +51,21 @@ final readonly class PostRatings
             if ($score === null) {
                 $votes->where($key)->delete();
             } else {
-                $votes->updateOrInsert($key, ['score' => $score, 'reason' => $reason, 'content_hash' => $hash, 'updated_at' => gmdate('Y-m-d H:i:s')]);
+                $values = ['score' => $score, 'content_hash' => $hash, 'updated_at' => gmdate('Y-m-d H:i:s')];
+                if ($before === null || $before->reason !== $reason) {
+                    $values += ['reason' => $reason, 'reason_version' => bin2hex(random_bytes(16)), 'reason_hidden' => false];
+                }
+                $votes->updateOrInsert($key, $values);
             }
             $this->activity->storeMetrics($id, [
                 'rating_count' => (int) ($metrics->rating_count ?? 0) - (int) ($before !== null) + (int) ($score !== null),
                 'rating_sum' => (int) ($metrics->rating_sum ?? 0) - (int) ($before->score ?? 0) + ($score ?? 0),
             ]);
+
+            if ($post->user_id && ($before === null || $score === null || (int) $before->score !== $score)) {
+                $this->rechecks->notify(PostRechecks::SOURCE, PostRechecks::RATING, (string) $post->user_id, Input::iso(gmdate('Y-m-d H:i:s')),
+                    observe: true, ratedDiscussion: (int) $post->discussion_id);
+            }
 
             return $this->activity->summary($actor, $post);
         }, 3);

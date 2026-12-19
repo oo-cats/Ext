@@ -144,7 +144,7 @@
 }
 .ExtPostTypes-ruleTag:hover { background: var(--control-bg); }
 .ExtPostTypes-removeMark { color: var(--muted-color); }
-:is(.ExtPostTypes-ruleTag, .ExtPostAdmin-name, .ExtPostTemplate-context) .TagsLabel {
+:is(.ExtPostTypes-ruleTag, .ExtPostAdmin-name) .TagsLabel {
   display: inline-flex;
   flex-wrap: wrap;
   max-inline-size: 100%;
@@ -170,48 +170,82 @@
   .ExtPostTypes-row > .ExtPostAdmin-actions { margin-inline-start: auto; }
   .ExtPostAdmin-heading .Button, .ExtPostAdmin-action.Button, .ExtPostTypes-enable { min-block-size: 44px; }
 }
-.ExtPostTemplate-context { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
-.ExtPostTemplate-context > span:last-child { color: var(--muted-color); }
-.ExtPostTemplate-editor { margin-top: .75rem; }
-.ExtPostTemplate-editor .TextEditor-editor {
-  min-height: 16rem;
-  width: 100%;
-  resize: vertical;
-  padding: .6rem .75rem;
-  border: 1px solid var(--control-bg);
-  border-radius: .4rem;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+.ExtPostTemplate-readonly textarea { min-height: 16rem; resize: vertical; }
+body:has(.ExtPostTemplate-editor) { overflow: hidden; }
+.ExtPostTemplate-editor {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--zindex-modal-background, 1040) - 1);
+  background: rgba(25, 38, 55, .22);
 }
-.ExtPostTemplate-editor .TextEditor-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin: .5rem 0; padding: 0; list-style: none; }
+.ExtPostTemplate-editor iframe { display: block; width: 100%; height: 100%; border: 0; }
+.ExtPostTemplate-loading {
+  position: absolute;
+  inset: auto 50% 2rem auto;
+  transform: translateX(50%);
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  white-space: nowrap;
+  background: var(--body-bg);
+  padding: .75rem 1rem;
+  border-radius: var(--border-radius);
+}
+html.ExtTemplateHost, .ExtTemplateHost body, .ExtTemplateHost #app { background: transparent; overflow: hidden; }
+html.ExtTemplateHost { scrollbar-gutter: auto; }
+.ExtTemplateHost #app { visibility: hidden; }
+.ExtTemplateHost #composer { visibility: visible; }
+.ExtTemplateHost #ext-music { display: none; }
+.ExtTemplate-composer .ComposerBody-header > .item-template { min-width: 0; flex: 1; }
+.ExtTemplate-context { display: flex; align-items: center; gap: .3rem; min-height: 30px; }
+.ExtTemplate-tags { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-color); }
+.ExtTemplate-context .Button { flex-shrink: 0; padding-block: 0; height: 30px; }
+.ExtTemplate-context .Button:has(.fa-trash-alt) { color: var(--muted-color); }
+.ExtTemplate-context .Button:has(.fa-trash-alt):hover { color: var(--error-color); }
 @media (max-width: 767px) {
-  .ExtPostTemplate-editor .ExtPostTemplate-submit > .Button { min-block-size: 44px; }
-  .ExtPostTemplate-editor .TextEditor-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    flex-basis: 100%;
-    margin-inline: 0;
-  }
+  .ExtTemplate-composer .ComposerBody-header > .item-template { padding-block: 0; }
+  .ExtTemplate-context { min-height: 44px; }
+  .ExtTemplate-context .Button { height: 44px; min-width: 40px; }
+  .ExtTemplate-tags { margin-inline-end: auto; }
 }
-.ExtPostTemplate-preview { padding: .5rem .75rem; margin: .75rem 0; border: 1px solid var(--control-bg); border-radius: .4rem; }
-.ExtPostTemplate-preview img { max-inline-size: 100%; }
-.ExtPostTemplate-preview .ExtPosts-tocTarget { scroll-margin-block-start: calc(var(--header-height) + .75rem); }
 .ExtPosts-toc { border-inline-start: 2px solid var(--control-bg); margin-block: 1rem; }
 .ExtPosts-toc ol { list-style: none; margin-block: 0; padding-inline-start: 1.25rem; }
 .TextEditor-editorContainer:has(> .ExtEditorCompletion) { position: relative; }
 .ExtEditorCompletion { position: absolute; inset: 0; pointer-events: none; }
 .ExtEditorCompletion .Dropdown-menu {
   display: block;
-  width: 22rem;
+  width: 21rem;
   max-width: calc(100vw - 12px);
-  max-height: ~"min(11rem, 50vh)";
+  max-height: 16rem;
+  padding: .3rem;
   margin: 0;
+  border-radius: var(--border-radius);
   overflow-y: auto;
+  overscroll-behavior: contain;
   pointer-events: auto;
 }
-.ExtEditorCompletion .ExtEditorCompletion-types { max-height: ~"min(14rem, 50vh)"; }
-.ExtEditorCompletion .Dropdown-menu > li > button { display: flex; gap: .75rem; justify-content: space-between; }
-.ExtEditorCompletion .Dropdown-menu > li > button span { overflow: hidden; text-overflow: ellipsis; }
-.ExtEditorCompletion .Dropdown-menu > li > button small { flex-shrink: 0; }
+.ExtEditorCompletion .Dropdown-menu > li > button {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  min-inline-size: 0;
+  min-height: 36px;
+  padding: .45rem .65rem;
+  text-align: start;
+  border-radius: var(--border-radius);
+}
+.ExtEditorCompletion .Dropdown-header { white-space: normal; padding: .55rem .65rem; }
+.ExtEditorCompletion .Dropdown-menu > li > button i { color: var(--control-color); }
+.ExtEditorCompletion .Dropdown-menu > li.active > button { background: var(--control-bg); color: var(--text-color); }
+.ExtEditorCompletion .Dropdown-menu > li > button > :is(span, small) {
+  min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ExtEditorCompletion .Dropdown-menu > li > button > span { flex: 1; }
+.ExtEditorCompletion .Dropdown-menu > li > button > small { max-inline-size: 50%; text-align: end; color: var(--muted-color); }
+.ExtEditorCompletion .ExtEditorCompletion-components small { font-family: monospace; }
+@media (max-width: 767px) {
+  .ExtEditorCompletion .Dropdown-menu > li > button { min-height: 41px; }
+}
 .Post-body p:has(> .ExtPosts-indent:first-child) { text-indent: 2em; }
 .ExtPosts-font[data-font="sans"] { font-family: system-ui, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif; }
 .ExtPosts-font[data-font="serif"] { font-family: "Noto Serif CJK SC", "Songti SC", SimSun, Georgia, serif; }
@@ -239,7 +273,7 @@
   gap: 6px;
 }
 .ExtPosts-typographyMenu select { min-width: 0; }
-.ExtPosts-typographyMenu [role="alert"] { grid-column: 1 / -1; }
+.ExtPosts-typographyMenu [role="alert"] { grid-column: ~"1 / -1"; }
 .ExtPosts-typographySize {
   display: flex;
   align-items: center;
@@ -274,3 +308,43 @@
   background: var(--control-bg);
 }
 .ExtPosts-typographySizes > button:focus-visible { outline-offset: -2px; }
+
+.ExtOwnerHistory-list { list-style: none; padding: 0; margin: 0; max-height: 62vh; overflow-y: auto; }
+.ExtOwnerHistory-list + .Button { margin-top: .75rem; }
+.ExtOwnerHistory-list > li + li { border-top: 1px solid var(--control-bg); }
+.ExtRevision-toggle.Button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: .125rem .75rem;
+  width: 100%;
+  min-height: 44px;
+  padding: .55rem .75rem;
+  text-align: start;
+}
+.ExtRevision-toggle[aria-expanded="true"] { background: var(--control-bg); color: var(--text-color); }
+.ExtRevision-toggle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ExtRevision-toggle small, .ExtRevision-toggle i { font-size: .9em; color: var(--muted-color); }
+.ExtRevision-toggle small { display: flex; gap: .75rem; min-width: 0; }
+.ExtRevision-toggle small span { max-width: 10em; }
+.ExtOwnerHistory-detail { padding: .75rem; overflow-wrap: anywhere; }
+.ExtOwnerHistory-detail > p { margin: 0 0 .5rem; }
+.ExtOwnerHistory-preview { max-height: 30vh; overflow: auto; }
+.ExtOwnerHistory-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ExtOwnerHistory-preview > pre, .ExtOwnerHistory-preview .ExtRevisionDiff { margin: 0; }
+.ExtOwnerHistory-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+.ExtOwnerHistory :focus-visible { outline-offset: -2px; }
+@media (max-width: 640px) {
+  .ExtRevision-toggle.Button { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .ExtRevision-toggle small { grid-column: ~"1 / 3"; text-align: start; }
+  .ExtRevision-toggle i { grid-column: 3; grid-row: ~"1 / 3"; }
+  .ExtOwnerHistory-detail { padding-inline: .25rem; }
+}
+
+.ExtRevisionDiff p { overflow-wrap: anywhere; }
+.ExtRevisionDiff { margin-block: 1rem; }
+.ExtRevisionDiff pre { margin: 0; padding: .35rem .65rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .95em; }
+.ExtRevisionDiff details { padding: .25rem .65rem; color: var(--muted-color); }
+.ExtRevisionDiff summary { cursor: pointer; }
+.ExtRevisionDiff-add, .ExtRevisionDiff ins { background-color: color-mix(in srgb, #48a477 18%, transparent); }
+.ExtRevisionDiff-remove, .ExtRevisionDiff del { background-color: color-mix(in srgb, #ce6161 18%, transparent); }

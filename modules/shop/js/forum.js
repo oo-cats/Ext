@@ -5,7 +5,6 @@
   const reg = flarum.reg;
   const core = name => reg.get('core', name);
   const quiet = { showError: () => false };
-  const missing = { showError: error => error.status !== 404 };
   const invitationStates = { available: '可使用', redeemed: '已使用', expired: '已过期', revoked: '已撤销' };
   const rewardStates = { waiting: '等待受邀人确认邮箱', pending: '发奖处理中', paid: '已到账', blocked: '等待后台处理', skipped: '已取消' };
   const quoteChanges = new Set(['quote_expired', 'product_changed', 'policy_changed', 'entitlement_changed']);
@@ -18,7 +17,7 @@
     currency_unavailable: '该支付币种不可用。', invalid_settlement: '该商品暂时无法结算。', invalid_buyer: '无法购买自己的商品。',
     purchase_not_allowed: '当前账号暂不符合购买条件。', delivery_unavailable: '该商品暂时无法交付。',
     invitation_code_unavailable: '暂时无法读取邀请码，请稍后重试。', provider_unavailable: '该商品暂不可购买。',
-    style_owned: '已拥有此版本', style_unavailable: '款式暂不可用。',
+    style_owned: '已拥有此版本', style_unavailable: '款式暂不可用。', entitlement_owned: '已拥有永久使用权',
     bundle_owned: '已拥有包内全部永久权益。', bundle_unavailable: '包内有商品暂不可用。',
   };
 
@@ -30,7 +29,8 @@
   const productType = item => item.typeLabel || (isBundle(item) ? '组合包' : '商品');
   const isInvitation = item => item.typeKey === 'invitation.code' && item.typeVersion === 1;
   const autoQuote = item => item.maxQuantity === 1 && (isInvitation(item) || !Object.keys(item.inputSchema?.properties ?? {}).length);
-  const selectedCurrency = item => item.prices.length > 1 ? '' : item.prices[0]?.currencyId ?? null;
+  const selectedCurrency = (item, preferred) => item.prices.some(price => price.currencyId === preferred)
+    ? preferred : item.prices.length > 1 ? '' : item.prices[0]?.currencyId ?? null;
   const optionsKey = checkout => JSON.stringify({ currencyId: checkout.currencyId, quantity: checkout.quantity, input: checkout.input });
   const bundleItemsKey = items => JSON.stringify(items?.map(item =>
     [item.itemNo, item.productId, item.productRevision, item.state, item.styleVersionId, !!item.upgradeToPermanent]));
@@ -43,11 +43,9 @@
   const shopUrl = (filters = {}) => app.route('ext.shop', present(filters));
   const productUrl = (id, filters) => app.route('ext.shop.product', { id, ...present(filters) });
   const ordersUrl = status => app.route('ext.shop.orders', status ? { status } : undefined);
-  const orderUrl = id => app.route('ext.shop.order', { id });
-  const backpackUrl = (user, order, theme) => app.route('ext.shop.backpack', { username: user.slug(), order, theme });
+  const orderUrl = (id, status) => app.route('ext.shop.order', { id, ...present({ status }) });
+  const backpackUrl = (user, order, theme, item) => app.route('ext.shop.backpack', { username: user.slug(), ...present({ order, theme, item }) });
   const walletUrl = currencyId => app.route('ext.wallet', { currencyId });
-  const ownedShowcaseItem = item => item.typeKey === 'style.access' && item.state === 'granted'
-    && item.styleVersionId && (item.styleAvailability ?? 'available') === 'available';
   const editShowcases = (primary = false, close) => app.session.user ? link('前往主页编辑',
     app.route('ext.profile.edit', { username: app.session.user.slug() }),
     { className: primary ? 'Button Button--primary' : 'Button', onclick: close }) : null;
@@ -56,13 +54,14 @@
   const viewer = () => app.session.user?.id() ?? '';
   const idParam = key => /^[1-9][0-9]{0,18}$/.test(m.route.param(key) ?? '') ? m.route.param(key) : '';
   const keyParam = key => /^[a-z][a-z0-9._-]{0,99}$/.test(m.route.param(key) ?? '') ? m.route.param(key) : '';
-  const orderStatus = () => ['completed', 'refunded'].includes(m.route.param('status')) ? m.route.param('status') : '';
+  const orderStatus = () => ['completed', 'pending', 'refunded'].includes(m.route.param('status')) ? m.route.param('status') : '';
   const query = (path, params) => {
     const search = new URLSearchParams(present(params));
     return search.size ? `${path}?${search}` : path;
   };
   let CheckoutModal;
   let lastCatalog;
+  let catalogFacets;
   const attempts = new Map();
 
   function pendingEntries(actor) {
@@ -70,14 +69,21 @@
     try { stored = JSON.parse(sessionStorage.getItem(`ext.shop.pending:${actor}`) ?? '[]'); }
     catch { /* Session storage may be disabled. */ }
     const saved = new Map(Array.isArray(stored) ? stored.filter(entry => /^[1-9][0-9]{0,18}$/.test(entry?.productId)
-      && /^[0-9a-f-]{36}$/i.test(entry?.requestId)).map(entry => [entry.productId, entry]) : []);
+      && /^[0-9a-f-]{36}$/i.test(entry?.requestId) && typeof entry?.quote?.quoteToken === 'string'
+      && Number.isFinite(Date.parse(entry.quote.expiresAt))).map(entry => [entry.productId, entry]) : []);
     for (const entry of attempts.values()) if (entry.actor === actor) saved.set(entry.productId, entry);
     return [...saved.values()];
   }
 
   function savePending(actor, entries) {
     try {
-      sessionStorage.setItem(`ext.shop.pending:${actor}`, JSON.stringify(entries.map(({ productId, requestId }) => ({ productId, requestId }))));
+      // Retain the original signed intent for idempotent retries, never the wallet balance or delivery details.
+      const key = `ext.shop.pending:${actor}`;
+      if (!entries.length) return sessionStorage.removeItem(key);
+      sessionStorage.setItem(key, JSON.stringify(entries.map(({ productId, requestId, quote }) => {
+        const { quoteToken, currencyId, totalAmount, quantity, expiresAt } = quote;
+        return { productId, requestId, quote: { quoteToken, currencyId, totalAmount, quantity, expiresAt } };
+      })));
     } catch { /* The active order can still be recovered in memory. */ }
   }
 
@@ -120,8 +126,7 @@
 
   function checkoutError(checkout, message) {
     if (checkout.closed || checkout.actor !== viewer()) return;
-    if (isBundle(checkout.item)) alertError(checkout, message);
-    else checkout.error = message;
+    alertError(checkout, message);
   }
 
   function listState(state) {
@@ -139,12 +144,16 @@
   }
 
   async function loadPage(state, cursor = null, retry = false) {
-    const response = await (retry ? state.list.retry() : state.list.load(cursor));
-    if (state.actor !== viewer() || state.removed) return;
+    const list = state.list;
+    const response = await (retry ? list.retry() : list.load(cursor));
+    if (state.actor !== viewer() || state.removed || state.list !== list) return;
     if (response) {
       const { data, meta } = response;
       useCurrencies(state, meta);
-      state.facets = meta?.facets ?? state.facets;
+      if (meta?.facets) {
+        state.facets = meta.facets;
+        catalogFacets = { value: state.facets, actor: state.actor, until: Date.now() + 60_000 };
+      }
       state.canBuy = meta?.canBuy ?? state.canBuy;
       if (state.path.startsWith('/shop/orders')) clearRecordedOrders(state.actor, data);
     }
@@ -157,7 +166,7 @@
     const busy = list.busy || state.busy;
     return [
       list.busy ? m('p.ExtShop-muted[role=status]', '正在加载…') : null,
-      !busy && !list.failure && list.items?.length === 0 && !state.pinned ? m('p.ExtShop-empty', emptyText) : null,
+      !busy && !list.failure && list.items?.length === 0 ? m('p.ExtShop-empty', emptyText) : null,
       list.failure ? m('.ExtShop-actions', [m('p[role=alert]', '加载失败，请重试。'), button('重试', () => load(null, true), busy)]) : null,
       list.nextCursor && !list.failure ? button('加载更多', () => load(list.nextCursor), busy) : null,
     ];
@@ -166,7 +175,8 @@
   function startCheckout(state, item, inline = false) {
     if (state.removed || state.checkout) return;
     const attempt = pendingEntries(state.actor).find(entry => entry.productId === item.id);
-    const checkout = { item, currencyId: selectedCurrency(item), quantity: 1, input: {}, quoteVersion: 0, inline,
+    const checkout = { item, currencyId: selectedCurrency(item, attempt?.quote.currencyId ?? idParam('currencyId')),
+      quantity: attempt?.quote.quantity ?? 1, input: {}, quoteVersion: 0, inline,
       actor: state.actor, attempt, quote: attempt?.quote };
     state.checkout = checkout;
     if (!inline) app.modal.show(CheckoutModal, { shop: state, checkout });
@@ -202,7 +212,6 @@
     const bundle = isBundle(checkout.item);
     const current = () => !checkout.closed && checkout.actor === viewer() && checkout.quoteVersion === version;
     clearAlert(checkout);
-    checkout.error = '';
     checkout.balanceCurrency = null;
     checkout.quote = null;
     checkout.quotePending = true;
@@ -254,6 +263,9 @@
     forgetPending(checkout.actor, checkout.attempt);
     checkout.attempt = null;
     checkout.receipt = order;
+    if (lastCatalog?.actor === state.actor && (isBundle(checkout.item) || checkout.item.typeKey === 'entitlement.access')) {
+      lastCatalog = null;
+    }
     if (state.removed) return;
     const id = checkout.item.id;
     const version = order.status === 'completed' && order.delivery?.styleVersionId;
@@ -294,7 +306,12 @@
     const { data, meta } = await api(`/shop/orders?requestId=${encodeURIComponent(checkout.attempt.requestId)}`, 'GET', undefined, quiet);
     if (checkout.actor !== viewer()) return false;
     useCurrencies(state, meta);
-    if (!data.length) return false;
+    if (!data.length) {
+      // An empty lookup before expiry can still race a delayed submit. Reuse the intent until the server confirms expiry.
+      if (!expiredUnfilled(meta, checkout.attempt)) return false;
+      await refreshQuote(state, checkout, 'quote_expired');
+      return true;
+    }
     completePurchase(state, checkout, data[0]);
     return true;
   }
@@ -303,9 +320,9 @@
     if (checkout.busy) return;
     checkout.busy = true;
     clearAlert(checkout);
-    checkout.error = checkout.notice = '';
+    checkout.notice = '';
     try {
-      if (!await recoverPurchase(state, checkout)) checkout.notice = '暂未查到原订单。';
+      if (!await recoverPurchase(state, checkout)) checkout.notice = '尚未查到成交记录，可重试原订单。';
     } catch {
       checkoutError(checkout, '暂时无法查询，请稍后重试。');
     } finally {
@@ -318,6 +335,7 @@
     forgetPending(checkout.actor, checkout.attempt);
     checkout.attempt = null;
     checkout.quote = null;
+    if (checkout.closed || state.removed) return;
     if (code === 'product_changed' || (isBundle(checkout.item) && bundleChanges.has(code))) {
       try {
         if (!await updateCheckoutProduct(state, checkout)) return;
@@ -345,15 +363,15 @@
     }
     checkout.busy = true;
     clearAlert(checkout);
-    checkout.notice = checkout.error = '';
+    checkout.notice = '';
     try {
       if (!checkout.attempt) {
         const requestId = crypto.randomUUID();
-        checkout.attempt = { requestId, quoteToken: quote.quoteToken, quote, actor: checkout.actor, productId: checkout.item.id };
+        checkout.attempt = { requestId, quote, actor: checkout.actor, productId: checkout.item.id };
         attempts.set(requestId, checkout.attempt);
         savePending(checkout.actor, pendingEntries(checkout.actor));
       }
-      const { requestId, quoteToken } = checkout.attempt;
+      const { requestId, quote: { quoteToken } } = checkout.attempt;
       const { data, meta } = await api('/shop/orders', 'POST', { requestId, quoteToken }, quiet);
       if (checkout.actor !== viewer()) return;
       useCurrencies(state, meta);
@@ -375,7 +393,7 @@
         } catch {
           // Retain the original attempt so a retry uses the same request ID.
         }
-        checkoutError(checkout, checkout.attempt ? '暂未确认订单结果。' : '暂时无法下单，请重试。');
+        checkoutError(checkout, checkout.attempt ? '暂未确认订单结果，请查询或重试原订单。' : '暂时无法下单，请重试。');
       }
     } finally {
       checkout.busy = false;
@@ -396,30 +414,24 @@
     return item.upgradeToPermanent ? '将升级为永久' : context === 'quote' ? '本次永久解锁' : '永久使用';
   }
 
-  function bundleItems(items, context, { filters = {}, refunded = false, theme } = {}) {
+  function bundleItems(items, context, { filters = {}, refunded = false, close } = {}) {
     const scroll = items.length > 4 && (context === 'quote' || context === 'checkout');
     return m('ol.ExtShop-bundleItems', {
       'aria-label': '包内商品', className: scroll ? 'ExtShop-bundleItems--scroll' : undefined,
       tabindex: scroll ? 0 : undefined,
     }, items.map(item => {
       const name = item.name ?? `商品 ${item.itemNo}`;
-      const usableStyle = context === 'backpack' && item.state === 'granted' && item.styleVersionId
-        && (item.styleAvailability ?? 'available') === 'available';
       const preview = context === 'product' && isStyle(item.typeKey) && item.productId && item.state !== 'unavailable';
       return m('li', { key: item.itemNo }, [
         m('.ExtShop-bundleItemInfo', [
           m('strong', name),
           m('span.ExtShop-status', bundleItemStatus(item, context, refunded)),
         ]),
+        context === 'receipt' && !refunded && item.state === 'granted'
+          ? productActions(item.typeKey, item, { close, label: name }) : null,
         preview ? link('试穿', productUrl(item.productId, filters), {
           className: 'Button', 'aria-label': '试穿 ' + name,
         }) : null,
-        usableStyle && item.typeKey === 'style.post-theme' ? button('在帖子主题中查看', () => {
-          theme.requested = item.styleVersionId;
-          theme.focused = false;
-          theme.search = '';
-          loadPostTheme(theme);
-        }, theme.busy) : null,
       ]);
     }));
   }
@@ -428,6 +440,8 @@
     const { item, attempt, currencyId, busy, quotePending } = checkout;
     const quote = (attempt || checkout.quotedOptions === optionsKey(checkout)) ? checkout.quote : null;
     const delivery = quote?.fulfillment;
+    const short = !attempt && quote?.shortfall && quote.shortfall !== '0';
+    const wallet = short ? quote.currencyId : checkout.balanceCurrency;
     return [
       m('fieldset.ExtShop-options', { disabled: busy }, [
         item.prices.length > 1 && !attempt ? select('支付币种', currencyId ?? '', [
@@ -439,7 +453,6 @@
           checkout.quotePending = false;
           checkout.quoteVersion++;
           checkout.notice = '';
-          checkout.error = '';
           checkout.balanceCurrency = null;
           if (autoQuote(item) && value !== '') requestQuote(state, checkout);
         }) : null,
@@ -448,10 +461,11 @@
         }) : null,
         !attempt && !isInvitation(item) ? schemaFields(item.inputSchema, checkout.input) : null,
       ]),
-      quote ? m('.ExtShop-payment', [
+      delivery ? m('.ExtShop-payment', [
         delivery?.items?.length ? bundleItems(delivery.items, 'quote') : delivery?.label ? m('p.ExtShop-muted', delivery.label) : null,
         Number.isInteger(delivery?.days) ? m('p.ExtShop-muted', delivery.days ? `有效期 ${delivery.days} 天` : '永久使用') : null,
-        delivery?.expiresAt ? m('p.ExtShop-muted', ['有效期至 ', time(delivery.expiresAt)]) : null,
+        delivery.startsAt ? m('p.ExtShop-muted', ['续期自 ', time(delivery.startsAt)]) : null,
+        delivery.expiresAt ? m('p.ExtShop-muted', ['有效期至 ', time(delivery.expiresAt)]) : null,
         delivery?.inviterAmount && delivery.inviterAmount !== '0' ? m('p.ExtShop-muted',
           `邀请人奖励 ${showAmount(state, delivery.inviterAmount, delivery.currencyId)}`) : null,
         delivery?.inviteeAmount && delivery.inviteeAmount !== '0' ? m('p.ExtShop-muted',
@@ -462,16 +476,20 @@
       !quote && !attempt && isBundle(item) && item.preview?.items?.length ? bundleItems(item.preview.items, 'checkout') : null,
       quotePending || busy ? m('p.ExtShop-muted[role=status]', busy ? '正在确认订单…' : '正在获取报价…') : null,
       checkout.notice ? m('p[role=status]', checkout.notice) : null,
-      checkout.error ? m('p.ExtCommunity-error[role=alert]', checkout.error) : null,
       m('.ExtShop-confirm', [
+        quote?.balance != null && !attempt ? m('.ExtShop-funds', [
+          m('span', '可用余额 ' + showAmount(state, quote.balance, quote.currencyId)),
+          short ? m('strong[role=status]', '还差 ' + showAmount(state, quote.shortfall, quote.currencyId)) : null,
+        ]) : null,
         quote ? m('.ExtShop-total', ['应付', m('strong.ExtShop-price', showAmount(state, quote.totalAmount, quote.currencyId))]) : null,
         m('.ExtShop-actions', [
           button(attempt ? '关闭' : checkout.inline ? '返回试穿' : '取消', close, busy && !attempt),
-          checkout.balanceCurrency ? link('查看钱包', walletUrl(checkout.balanceCurrency), { onclick: close }) : null,
-          attempt ? button('查询原订单', () => findPurchase(state, checkout), busy, !attempt.quoteToken) : null,
+          wallet ? link('查看钱包', walletUrl(wallet), { onclick: close }) : null,
+          attempt ? button('查询原订单', () => findPurchase(state, checkout), busy) : null,
+          short ? button('刷新余额', () => requestQuote(state, checkout), busy || quotePending, true) : null,
           !attempt && !quote && !quotePending && currencyId !== '' && (!isBundle(item) || item.offer.available)
             ? button(autoQuote(item) ? '重新报价' : '获取报价', () => requestQuote(state, checkout), busy, true) : null,
-          quote && (!attempt || attempt.quoteToken) ? button(attempt ? '重试原订单'
+          quote && !short ? button(attempt ? '重试原订单'
             : checkout.inline ? (quote.currencyId === null ? '确认领取' : '确认支付') : '确认下单',
             () => confirmPurchase(state, checkout, quote), busy || quotePending, true) : null,
         ]),
@@ -512,9 +530,11 @@
 
   function prices(state, product, limit = 16) {
     if (product.prices.length === 0) return m('strong.ExtShop-price', '免费');
+    const preferred = product.prices.find(price => price.currencyId === state.currencyId);
+    const visible = preferred ? [preferred] : product.prices.slice(0, limit);
     return m('ul.ExtShop-prices', [
-      ...product.prices.slice(0, limit).map(price => m('li.ExtShop-price', showAmount(state, price.unitAmount, price.currencyId))),
-      product.prices.length > limit ? m('li.ExtShop-muted', '另有 ' + (product.prices.length - limit) + ' 种支付币种') : null,
+      ...visible.map(price => m('li.ExtShop-price', showAmount(state, price.unitAmount, price.currencyId))),
+      product.prices.length > visible.length ? m('li.ExtShop-muted', '另有 ' + (product.prices.length - visible.length) + ' 种支付币种') : null,
     ]);
   }
 
@@ -582,34 +602,49 @@
     }));
   }
 
+  function openCatalog(filters, previous) {
+    const state = listState({ filters, search: filters.q, currencyId: filters.currencyId });
+    const cached = catalogFacets?.actor === state.actor && catalogFacets.until > Date.now();
+    state.facets = cached ? catalogFacets.value : previous?.facets;
+    const typeKey = shownType(filters);
+    bindList(state, query('/shop/products', { typeKey, view: typeKey ? '' : 'groups', currencyId: filters.currencyId, q: filters.q,
+      facets: cached ? '0' : '', template: filters.template, templateVersion: filters.templateVersion, frame: filters.frame }));
+    if (lastCatalog?.data.items && lastCatalog.key === catalogKey(state.actor, filters)) {
+      const { items, nextCursor, ...catalog } = lastCatalog.data;
+      Object.assign(state, catalog);
+      state.list.replace(items, nextCursor);
+      state.returnScroll = lastCatalog.scroll;
+      lastCatalog = null;
+    } else {
+      loadPage(state);
+    }
+    return state;
+  }
+
+  // Keep filter controls mounted while a route change replaces only the query results.
   const ShopCatalog = {
-    oninit({ state, attrs }) {
-      const { filters } = attrs;
-      listState(state);
-      state.search = filters.q;
-      const typeKey = shownType(filters);
-      bindList(state, query('/shop/products', { typeKey, view: typeKey ? '' : 'groups', currencyId: filters.currencyId, q: filters.q,
-        template: filters.template, templateVersion: filters.templateVersion, frame: filters.frame }));
-      if (lastCatalog?.data.items && lastCatalog.key === catalogKey(state.actor, filters)) {
-        const { items, nextCursor, ...catalog } = lastCatalog.data;
-        Object.assign(state, catalog);
-        state.list.replace(items, nextCursor);
-        state.returnScroll = lastCatalog.scroll;
-        lastCatalog = null;
-      } else {
-        loadPage(state);
-      }
+    oninit({ state, attrs }) { state.catalog = openCatalog(attrs.filters); },
+    onbeforeupdate({ state, attrs }) {
+      const previous = state.catalog;
+      if (Object.keys(attrs.filters).every(key => previous.filters[key] === attrs.filters[key])) return;
+      previous.removed = true;
+      state.catalog = openCatalog(attrs.filters, previous);
     },
-    oncreate({ state }) {
-      if (state.returnScroll) requestAnimationFrame(() => window.scrollTo(0, state.returnScroll));
+    oncreate({ state: { catalog } }) {
+      if (catalog.returnScroll) requestAnimationFrame(() => { if (!catalog.removed) window.scrollTo(0, catalog.returnScroll); });
     },
-    onremove({ state }) { state.removed = true; },
-    view({ state, attrs: { filters } }) {
+    onremove({ state }) { state.catalog.removed = true; },
+    view({ state: { catalog: state }, attrs: { filters } }) {
       const items = state.list.items ?? [];
       const typeOptions = (state.facets?.types ?? []).map(({ key, label }) => [key, label]);
       const currencyOptions = (state.facets?.currencies ?? []).map(({ id, name }) => [id, name]);
       const filtered = Object.values(filters).some(Boolean);
       const type = shownType(filters);
+      const submit = (patch = {}) => {
+        if (state.composing) return;
+        const next = { ...filters, ...patch, q: state.search.trim() };
+        if (Object.keys(next).some(key => next[key] !== filters[key])) m.route.set(shopUrl(next));
+      };
       const pending = new Set(state.actor ? pendingEntries(state.actor).map(entry => entry.productId) : []);
       const groups = new Map();
       if (!type) {
@@ -621,16 +656,19 @@
       return m('section.ExtShop-content', [
         state.facets ? m('.ExtShop-filters', [
           typeOptions.length > 1 || type ? select('商品类型', type, [['', '全部类型'], ...typeOptions],
-            value => m.route.set(shopUrl({ ...filters, typeKey: value, template: '', templateVersion: '', frame: '' }))) : null,
+            value => submit({ typeKey: value, template: '', templateVersion: '', frame: '' })) : null,
           currencyOptions.length > 1 || filters.currencyId ? select('支付币种', filters.currencyId, [['', '全部币种'], ...currencyOptions],
-            value => m.route.set(shopUrl({ ...filters, currencyId: value }))) : null,
+            value => submit({ currencyId: value })) : null,
           m('form.ExtShop-search', { onsubmit: event => {
             event.preventDefault();
-            const q = state.search.trim();
-            if (q !== filters.q) m.route.set(shopUrl({ ...filters, q }));
+            submit();
           } }, [
-            field('商品名称', state.search, value => { state.search = value; }, { type: 'search', maxlength: 100 }),
-            m('button.Button[type=submit]', '搜索'),
+            field('商品名称', state.search, value => { state.search = value; }, {
+              type: 'search', maxlength: 100, oncompositionstart: () => { state.composing = true; },
+              oncompositionend: e => { state.composing = false; state.search = e.target.value; },
+            }),
+            m('button.Button.Button--icon[type=submit]', { 'aria-label': '搜索商品', title: '搜索商品' },
+              m('i.fas.fa-search', { 'aria-hidden': 'true' })),
           ]),
           filters.template ? link('查看所有展柜款式', shopUrl({ ...filters, typeKey: type, template: '', templateVersion: '', frame: '' })) : null,
         ]) : null,
@@ -826,8 +864,9 @@
   }
 
   const ProductDetail = {
-    oninit({ state, attrs: { id } }) {
+    oninit({ state, attrs: { id, filters } }) {
       listState(state);
+      state.currencyId = filters.currencyId;
       state.theme = { actor: state.actor };
       state.path = '/shop/products/' + id;
       if (id) loadRecord(state, state.path);
@@ -860,22 +899,36 @@
     },
   };
 
+  function expiredUnfilled(meta, entry) {
+    return Date.parse(meta?.checkedAt) >= Date.parse(entry.quote.expiresAt);
+  }
+
   function checkPendingOrder(state, entry) {
     return work(state, async () => {
       state.notice = '';
-      const { data } = await api(query('/shop/orders', { requestId: entry.requestId }), 'GET', undefined, quiet);
+      const response = await api(query('/shop/orders', { requestId: entry.requestId }), 'GET', undefined, quiet)
+        .catch(() => null);
       if (state.actor !== viewer() || state.removed) return;
+      if (!response) return window.ExtCommunity.notifyError('暂时无法查询，请稍后重试。');
+      const { data, meta } = response;
       if (data.length) {
         forgetPending(state.actor, entry);
-        m.route.set(orderUrl(data[0].id));
+        m.route.set(orderUrl(data[0].id, orderStatus()));
+      } else if (expiredUnfilled(meta, entry)) {
+        forgetPending(state.actor, entry);
+        window.ExtCommunity.notifySuccess('原报价已过期，未成交。可重新购买。');
       } else {
-        state.notice = '暂未查到原订单。';
+        state.notice = '尚未查到成交记录，可打开商品重试原订单。';
       }
     });
   }
 
   const signedOut = label => m('.ExtShop-empty', [m('p', label), button('登录', login, false, true)]);
-  const statusLabel = order => order.status === 'refunded' ? '已退款' : '已成交';
+  const statusLabel = order => {
+    if (order.status === 'refunded') return '已退款';
+    const refund = order.refundStatus ?? order.refundRequest?.status;
+    return refund === 'pending' ? '退款审核中' : refund === 'rejected' ? '退款已驳回' : '已成交';
+  };
   const PurchaseRecords = {
     oninit({ state, attrs: { status } }) {
       listState(state);
@@ -887,7 +940,7 @@
       if (!state.actor || state.actor !== viewer()) return signedOut('登录后查看购买记录。');
       const pending = pendingEntries(state.actor);
       return m('section.ExtShop-content', [
-        m('.ExtShop-filters', select('订单状态', status, [['', '全部'], ['completed', '已成交'], ['refunded', '已退款']],
+        m('.ExtShop-filters', select('订单状态', status, [['', '全部'], ['completed', '已成交'], ['pending', '退款审核中'], ['refunded', '已退款']],
           value => m.route.set(ordersUrl(value)))),
         pending.length ? m('section.ExtShop-pending', [
           m('h2', '待确认订单'),
@@ -899,7 +952,7 @@
         ]) : null,
         m('ul.ExtShop-list', (state.list.items ?? []).map(order => m('li.ExtShop-record', { key: order.id }, [
           m('.ExtShop-itemName', [
-            link(order.product.name, orderUrl(order.id), { className: 'ExtShop-name', title: `查看订单 #${order.id}` }),
+            link(order.product.name, orderUrl(order.id, status), { className: 'ExtShop-name', title: `查看订单 #${order.id}` }),
             m('.ExtShop-muted', ['订单 #', order.id, ' · ', time(order.completedAt)]),
           ]),
           m('.ExtShop-recordPayment', [m('strong', showAmount(state, order.totalAmount, order.currencyId)),
@@ -910,28 +963,71 @@
     },
   };
 
+  function refundRequest(state, order) {
+    const request = order.refundRequest;
+    const status = { pending: '等待审核', approved: '已通过', rejected: '已驳回' };
+    async function submit(event) {
+      event.preventDefault();
+      if (state.applying || !state.application?.trim()) return;
+      state.applying = true;
+      try {
+        state.applicationId ??= crypto.randomUUID();
+        const { data } = await api('/shop/orders/' + order.id + '/refund-requests', 'POST', {
+          reason: state.application.trim(), requestId: state.applicationId,
+        }, quiet);
+        if (state.removed || state.actor !== viewer()) return;
+        order.refundRequest = data;
+        order.canRequestRefund = false;
+        window.ExtCommunity.notifySuccess('退款申请已提交。');
+      } catch (error) {
+        if (state.removed || state.actor !== viewer()) return;
+        const changed = error.status === 409;
+        alertError(state, changed ? '订单状态已变化，已重新查询。' : '提交失败，请重试。');
+        if (changed) await loadRecord(state, state.path);
+      } finally {
+        state.applying = false;
+        m.redraw();
+      }
+    }
+
+    return [
+      request ? m('div', [
+        m('strong', '退款申请 · ' + status[request.status]), m('p.ExtShop-muted', request.reason),
+        request.rejection ? m('p', '处理说明 · ' + request.rejection) : null,
+      ]) : null,
+      order.canRequestRefund ? m('details', [
+        m('summary', request ? '重新申请整单退款' : '申请整单退款'),
+        m('form.ExtShop-actions', { onsubmit: submit }, [
+          field('申请原因', state.application, value => {
+            state.application = value;
+            state.applicationId = null;
+          }, { required: true, maxlength: 500, disabled: state.applying }),
+          m('button.Button[type=submit]', { disabled: state.applying || !state.application?.trim() }, '提交申请'),
+        ]),
+      ]) : null,
+    ];
+  }
+
   const OrderDetail = {
     oninit({ state, attrs: { id } }) {
       listState(state);
-      state.path = '/shop/orders/' + id + '?scope=mine';
+      state.path = '/shop/orders/' + id;
       if (!id) state.missing = true;
       else if (state.actor) loadRecord(state, state.path);
     },
     onremove({ state }) { state.removed = true; },
     view({ state }) {
-      const user = app.session.user;
       if (!state.actor || state.actor !== viewer()) return signedOut('登录后查看自己的订单。');
       const order = state.record;
       const delivery = order?.delivery;
       const themeVersion = order?.product.typeKey === 'style.post-theme' && delivery?.styleVersionId;
       const showcase = order?.product.typeKey === 'style.access' && delivery?.styleVersionId;
-      const expired = (themeVersion || showcase) && Date.parse(delivery.expiresAt) <= Date.now();
+      const expired = Date.parse(delivery?.expiresAt) <= Date.now();
       const showcaseState = showcase ? showcaseStatus(delivery) : null;
       const themeState = themeVersion && themeAvailability[delivery.styleAvailability];
-      const accessible = !themeVersion || (!expired && (delivery.styleAvailability ?? 'available') === 'available');
-      const edit = order?.status === 'completed' && (showcase && usableShowcase(delivery) || delivery?.items?.some(ownedShowcaseItem));
+      const actions = order && orderActions(order, state);
       return m('section.ExtShop-content', [
-        link('返回购买记录', ordersUrl(), { className: 'ExtShop-back' }),
+        link('返回购买记录', ordersUrl(orderStatus()), { className: 'ExtShop-back' }),
         order ? m('.ExtShop-detail', [
           m('.ExtShop-heading', [m('h2', order.product.name), m('span.ExtShop-status', statusLabel(order))]),
           m('p.ExtShop-muted', ['订单 #', order.id, ' · ', time(order.completedAt)]),
@@ -939,58 +1035,62 @@
             m('div', [m('dt', '购买数量'), m('dd', order.quantity)]),
             m('div', [m('dt', '支付金额'), m('dd', showAmount(state, order.totalAmount, order.currencyId))]),
             delivery?.label && delivery.label !== order.product.name ? m('div', [m('dt', '交付内容'), m('dd', delivery.label)]) : null,
+            Date.parse(delivery?.startsAt) > Date.now() ? m('div', [m('dt', '生效于'), m('dd', time(delivery.startsAt))]) : null,
             delivery?.expiresAt ? m('div', [m('dt', expired ? '已到期' : '有效期至'), m('dd', time(delivery.expiresAt))]) : null,
             themeState && !expired && order.status === 'completed' ? m('div', [m('dt', '款式状态'), m('dd', themeState)]) : null,
             showcaseState && !expired && order.status === 'completed' ? m('div', [m('dt', '款式状态'), m('dd', showcaseState)]) : null,
             order.refund ? m('div', [m('dt', '退款'), m('dd', [showAmount(state, order.refund.amount, order.refund.currencyId), ' · ', time(order.refund.refundedAt)])]) : null,
           ]),
           delivery?.items?.length ? bundleItems(delivery.items, 'receipt', { refunded: order.status === 'refunded' }) : null,
+          refundRequest(state, order),
           m('.ExtShop-actions', [
-            edit ? editShowcases(true) : null,
-            order.status === 'completed' && accessible ? link('在背包查看',
-              backpackUrl(user, themeVersion ? undefined : order.id, themeVersion || undefined),
-              { className: apply ? 'Button' : 'Button Button--primary' }) : null,
-            order.paymentId ? link('查看钱包流水', walletUrl(order.currencyId), { className: 'Button' }) : null,
+            actions,
+            order.paymentId ? link('付款流水', app.route('ext.wallet', { transactionId: order.paymentId }), { className: 'Button' }) : null,
+            order.refund?.refundPaymentId ? link('退款流水', app.route('ext.wallet', { transactionId: order.refund.refundPaymentId }), { className: 'Button' }) : null,
           ]),
         ]) : recordStatus(state, () => loadRecord(state, state.path), '该订单不可访问。'),
       ]);
     },
   };
 
-  const backpackPath = '/shop/backpack';
+  const sourceLabels = { order: '购买', bundle: '组合包', manual: '管理员赠送', task_claim: '任务', achievement_award: '成就' };
 
-  async function loadBackpack(state, cursor = null, retry = false) {
-    const firstPage = (retry ? state.list.failure?.cursor : cursor) === null;
-    const response = await loadPage(state, cursor, retry);
-    if (firstPage && response && state.selected && !state.list.find(state.selected)) {
-      await work(state, async () => {
-        try {
-          const { data, meta } = await api(`${backpackPath}/${state.selected}`, 'GET', undefined, missing);
-          if (state.removed || state.actor !== viewer()) return;
-          useCurrencies(state, meta);
-          if (data.product.typeKey !== 'style.post-theme') state.pinned = data;
-        } catch (error) {
-          if (error.status !== 404) throw error;
-          state.notice = '这件商品已不在你的背包里。';
-        }
-      });
-    }
+  function sourceLabel(item) {
+    const label = sourceLabels[item.kind] ?? '授予';
+    if (item.orderId) return link(label + ' · ' + (item.name || '#' + item.orderId), orderUrl(item.orderId));
+    if (!item.activityId) return label;
+    const route = item.kind === 'task_claim' ? 'ext.activities.task' : 'ext.activities.achievement';
+    return link(label + ' · ' + item.title, app.route(route, present({ id: item.activityId, periodKey: item.periodKey })));
   }
 
-  async function refreshItem(bag, id) {
-    try {
-      const { data, meta } = await api(`${backpackPath}/${id}`, 'GET', undefined, missing);
-      if (bag.removed || bag.actor !== viewer()) return;
-      useCurrencies(bag, meta);
-      if (bag.list.find(id)) bag.list.replace(bag.list.items.map(item => item.id === id ? data : item));
-      if (bag.pinned?.id === id) bag.pinned = data;
-    } catch (error) {
-      if (bag.removed || bag.actor !== viewer()) return;
-      if (error.status !== 404) throw error;
-      if (bag.list.find(id)) bag.list.replace(bag.list.items.filter(item => item.id !== id));
-      if (bag.pinned?.id === id) bag.pinned = null;
-      bag.notice = '这件商品已不在你的背包里。';
-    }
+  const ItemSources = {
+    oninit({ state }) { listState(state); },
+    onremove({ state }) { state.removed = true; },
+    view({ state, attrs: { id } }) {
+      const open = event => {
+        if (!event.target.open || state.list || state.removed) return;
+        bindList(state, '/shop/items/' + id + '/sources?limit=5');
+        loadPage(state);
+      };
+      return m('details.ExtBag-sources', { ontoggle: open }, [
+        m('summary', '获取记录'),
+        state.list?.items?.map(item => m('.ExtBag-source', { key: item.id }, [
+          sourceLabel(item), m('small', [time(item.startsAt), ' – ',
+            item.revokedAt ? ['已撤销 ', time(item.revokedAt)] : item.expiresAt ? time(item.expiresAt) : '永久']),
+        ])),
+        state.list ? listControls(state, (...args) => loadPage(state, ...args), '暂无记录') : null,
+      ]);
+    },
+  };
+
+  const itemSources = id => id ? m(ItemSources, { id }) : null;
+
+  async function refreshInvitation(owner, id) {
+    const { data, meta } = await api('/shop/items?order=' + id, 'GET', undefined, quiet);
+    if (owner.removed || owner.actor !== viewer() || !owner.list.find(id)) return;
+    useCurrencies(owner, meta);
+    if (data.length) owner.list.merge(data);
+    else owner.list.replace(owner.list.items.filter(item => item.id !== id));
   }
 
   function invitationLink(code) {
@@ -1001,19 +1101,19 @@
     return url.href;
   }
 
-  const BackpackInvitation = {
+  const InvitationDelivery = {
     oninit({ state, attrs }) { state.order = attrs.order; },
     onbeforeupdate({ state, attrs }) {
       if (state.order === attrs.order) return;
       state.order = attrs.order;
-      state.code = state.manualLink = state.notice = '';
+      state.code = state.manualLink = '';
       state.unavailable = false;
     },
     onremove({ state }) {
       state.closed = true;
       state.code = state.manualLink = '';
     },
-    view({ state, attrs: { order, bag } }) {
+    view({ state, attrs: { order, owner, compact } }) {
       const delivery = order.delivery;
       const invitation = delivery.invitation;
       const reward = invitation?.reward;
@@ -1024,10 +1124,10 @@
       const active = status === 'available' && invitation.canShare && !state.unavailable;
       const code = active && state.code;
       const label = code ? '隐藏邀请码' : '显示邀请码';
-      const current = () => !state.closed && state.order === order && bag.actor === viewer();
+      const current = () => !state.closed && state.order === order && !owner.removed && owner.actor === viewer();
       const share = copy => work(state, async () => {
         if (!current()) return;
-        state.manualLink = state.notice = '';
+        state.manualLink = '';
         let revealedCode;
         try {
           const { data } = await api(`/invitations/${delivery.invitationId}/code`, 'GET', undefined, quiet);
@@ -1035,20 +1135,21 @@
           if (typeof revealedCode !== 'string' || !revealedCode) throw new Error('Missing invitation code');
         } catch (error) {
           if (!current()) return;
+          state.code = '';
           if (errorCode(error) === 'invitation_unavailable' || errorCode(error) === 'invitation_not_found') {
             state.unavailable = true;
-            state.code = '';
-            state.notice = '邀请码已不可使用。';
-            await refreshItem(bag, order.id);
+            window.ExtCommunity.notifyError('邀请码已不可使用。');
+            if (!compact) await refreshInvitation(owner, order.id);
+            else if (owner.record === order) await loadRecord(owner, owner.path);
           } else {
-            state.notice = errors[errorCode(error)] ?? '无法读取邀请码，请重试。';
+            window.ExtCommunity.notifyError(errors[errorCode(error)] ?? '无法读取邀请码，请重试。');
           }
           return;
         }
         if (!current()) return;
         if (expiresAt <= Date.now()) {
           state.code = '';
-          state.notice = '邀请码已过期。';
+          window.ExtCommunity.notifyError('邀请码已过期。');
           return;
         }
         if (!copy) {
@@ -1058,19 +1159,35 @@
         const value = invitationLink(revealedCode);
         try {
           await navigator.clipboard.writeText(value);
-          if (current()) state.notice = '邀请链接已复制。';
+          if (current()) window.ExtCommunity.notifySuccess('邀请链接已复制。');
         } catch {
           if (current()) {
             state.manualLink = value;
-            state.notice = '请手动复制邀请链接。';
+            window.ExtCommunity.notifyError('浏览器无法自动复制，请手动复制邀请链接。');
           }
         }
       });
       const toggleCode = () => {
         if (state.busy) return;
-        if (code) state.code = state.manualLink = state.notice = '';
+        if (code) state.code = state.manualLink = '';
         else share(false);
       };
+      const copyLink = active && m('button.Button.Button--primary.ExtShop-copyLink[type=button]', {
+        disabled: !!state.busy, onclick: () => share(true),
+      }, state.busy ? '正在读取…' : compact ? '复制邀请链接' : '复制链接');
+      const manual = active && state.manualLink ? m('input.FormControl.ExtShop-invitationManual', {
+        'aria-label': '邀请链接', value: state.manualLink, readonly: true,
+        oncreate: ({ dom }) => { dom.focus(); dom.select(); },
+        onkeydown: event => {
+          if (event.key !== 'Escape') return;
+          state.manualLink = '';
+          event.currentTarget.closest('.ExtShop-share, .ExtShop-itemBody')?.querySelector('.ExtShop-copyLink')?.focus();
+        },
+      }) : null;
+      if (compact) {
+        return active ? m('.ExtShop-share', [copyLink, manual]) : m('span.ExtShop-muted',
+          state.unavailable ? '邀请码已失效' : invitationStates[status] ?? '状态待确认');
+      }
       const dates = [
         status !== 'available' && delivery.expiresAt ? m('div', ['有效期至 ', time(delivery.expiresAt)]) : null,
         invitation?.redeemedAt ? m('div', ['已使用于 ', time(invitation.redeemedAt)]) : null,
@@ -1081,7 +1198,7 @@
         m('.ExtShop-itemMeta', [m('span', state.unavailable ? '已不可使用' : invitationStates[status] ?? '状态待确认'),
           status === 'available' && delivery.expiresAt ? m('span.ExtShop-muted', ['有效期至 ', time(delivery.expiresAt)]) : null]),
         reward && rewardState !== 'none' && reward.amount !== '0' ? m('p.ExtShop-muted',
-          `邀请奖励 ${showAmount(bag, reward.amount, reward.currencyId)} · ${status === 'available' ? '等待使用' : rewardStates[rewardState] ?? ''}`) : null,
+          `邀请奖励 ${showAmount(owner, reward.amount, reward.currencyId)} · ${status === 'available' ? '等待使用' : rewardStates[rewardState] ?? ''}`) : null,
         active ? m('.ExtShop-invitationRow', [
           m('button.Button.ExtShop-invitationCode[type=button]', {
             title: label, 'aria-label': label, 'aria-expanded': String(Boolean(code)),
@@ -1094,21 +1211,10 @@
             }, code || 'iv1_••••••••••••••••••••••'),
             m('i.fas', { className: code ? 'fa-eye-slash' : 'fa-eye', 'aria-hidden': 'true' }),
           ]),
-          m('button.Button.Button--primary.ExtShop-copyLink[type=button]', {
-            'aria-disabled': state.busy || undefined, onclick: () => share(true),
-          }, '复制链接'),
+          copyLink,
         ]) : null,
         dates.some(Boolean) ? m('.ExtShop-invitationDates.ExtShop-muted', dates) : null,
-        active && state.manualLink ? m('input.FormControl.ExtShop-invitationManual', {
-          'aria-label': '邀请链接', value: state.manualLink, readonly: true,
-          oncreate: ({ dom }) => { dom.focus(); dom.select(); },
-          onkeydown: event => {
-            if (event.key !== 'Escape') return;
-            state.manualLink = state.notice = '';
-            event.currentTarget.closest('.ExtShop-itemBody')?.querySelector('.ExtShop-copyLink')?.focus();
-          },
-        }) : null,
-        state.busy || state.notice ? m('p.ExtShop-muted[role=status]', state.busy ? '正在读取邀请码…' : state.notice) : null,
+        manual,
       ]);
     },
   };
@@ -1129,18 +1235,15 @@
     }
   }
 
-  function loadPostTheme(state) {
-    return work(state, async () => {
-      const path = query('/posts/me/theme-options', { version: state.requested });
-      const { data: options, meta: { current } } = await api(path, 'GET', undefined, quiet);
-      if (state.actor !== viewer() || state.removed) return;
-      state.current = current;
-      const choices = new Map(options.map(option => [option.id, option]));
-      const requested = choices.get(state.requested);
-      if (requested) choices.delete(state.requested);
-      state.options = requested ? [requested, ...choices.values()] : [...choices.values()];
-      state.currentLabel = options.find(option => option.id === current.styleVersionId)?.name;
-    });
+  async function loadPostTheme(state, cursor = null, retry = false) {
+    if (!cursor && !retry) {
+      bindList(state, query('/posts/me/theme-options', { version: state.requested, q: state.search, limit: 12 }));
+    }
+    const list = state.list;
+    const result = await loadPage(state, cursor, retry);
+    if (!result || list !== state.list) return;
+    state.current = result.meta.current;
+    m.redraw();
   }
 
   async function savePostTheme(state, id) {
@@ -1153,8 +1256,11 @@
       const { data } = await api('/posts/me/theme', 'PUT', { styleVersionId: id || null }, quiet);
       if (state.actor !== viewer()) return;
       if (!state.removed) {
-        if (state.options) state.currentLabel = state.options.find(option => option.id === data.styleVersionId)?.name;
         state.current = data;
+        if (state.list) {
+          state.requested = data.styleVersionId;
+          loadPostTheme(state);
+        }
       }
       const message = !data.styleVersionId ? '已恢复站点外观。'
         : !data.enabled ? '已保存装备。站点目前暂停显示帖子主题。'
@@ -1180,7 +1286,7 @@
     try {
       const { data } = await api('/styles/versions/' + id, 'GET', undefined, quiet);
       if (state.actor !== viewer() || state.removed || app.modal.modal !== modal) return;
-      const onEquip = state.current.styleVersionId !== id ? () => savePostTheme(state, id) : undefined;
+      const onEquip = state.current?.styleVersionId !== id ? () => savePostTheme(state, id) : undefined;
       window.ExtStylePreview({ ...data, targetLabel: '帖子主题' }, { onEquip });
     } catch (error) {
       if (state.actor === viewer() && !state.removed) {
@@ -1200,45 +1306,30 @@
     return button('装备此主题', () => savePostTheme(state, id).catch(() => {}), state.busy || !!state.reading, true);
   }
 
+  function themeActions(state, id) {
+    return m('.ExtShop-actions', [
+      button(state.previewSource === id ? '正在加载…' : '试穿', () => previewPostTheme(state, id, id), state.busy),
+      equipThemeButton(state, id),
+    ]);
+  }
+
   function postThemeEquipment(state) {
-    const { current, options = [] } = state;
-    const size = state.visibleCount ?? 8;
-    const search = state.search?.trim().toLocaleLowerCase();
-    const shown = search ? options.filter(option => option.name.toLocaleLowerCase().includes(search)) : options;
-    const currentName = current?.styleVersionId ? state.currentLabel ?? `版本 #${current.styleVersionId}` : '站点外观';
-    const reveal = (id, dom) => {
-      if (state.requested === id && !state.focused) {
-        state.focused = true;
-        dom.focus();
-      }
-    };
-    return m('section.ExtShop-item.ExtShop-theme', [m('h3', '帖子主题'), m('.ExtShop-itemBody', [current ? [
-      m('.ExtShop-themeCurrent', [
+    const { current, list } = state;
+    const currentName = !current?.enabled ? '主题已停用' : !current.styleVersionId ? '站点外观'
+      : current.name || '当前外观已失效';
+    return m('section.ExtShop-item.ExtShop-theme', [
+      current ? m('.ExtShop-themeCurrent', [
         m('p[role=status]', ['当前外观 · ', m('strong', currentName)]),
         current.styleVersionId ? button(state.restoring ? '正在恢复…' : '恢复站点外观',
           () => savePostTheme(state, null).catch(() => {}), state.busy) : null,
-      ]),
-      !current.enabled ? m('p.ExtShop-muted', '站点已暂停显示帖子主题。') : current.styleVersionId && !current.presentation
-        ? m('p.ExtShop-muted', '当前装备已失效，帖子使用站点外观。') : null,
-      current.presentation?.validUntil ? m('p.ExtShop-muted', ['有效期至 ', time(current.presentation.validUntil)]) : null,
-      options.length > 8 ? field('搜索款式', state.search, value => { state.search = value; state.visibleCount = 8; }, { type: 'search' }) : null,
-      !shown.length ? m('p.ExtShop-muted', options.length ? '没有匹配的款式。' : '暂无可装备的款式。') : null,
-      m('ul.ExtShop-themeChoices', shown.slice(0, size).map(option => m('li', {
-        key: option.id, tabindex: -1, oncreate: ({ dom }) => reveal(option.id, dom),
-        onupdate: ({ dom }) => reveal(option.id, dom),
-      }, [
-        m('span', option.name),
-        m('.ExtShop-actions', [
-          button(state.previewSource === option.id ? '正在加载…' : '试穿',
-            () => previewPostTheme(state, option.id, option.id), state.busy),
-          equipThemeButton(state, option.id),
-        ]),
+      ]) : null,
+      current?.presentation?.validUntil ? m('p.ExtShop-muted', ['有效期至 ', time(current.presentation.validUntil)]) : null,
+      m('ul.ExtShop-themeChoices', list.items?.map(option => m('li', { key: option.id }, [
+        m('.ExtBag-themeName', [m('strong', option.name), itemSources(option.entitlementId)]),
+        themeActions(state, option.id),
       ]))),
-      shown.length > size ? m('.ExtShop-actions', button('显示更多款式', () => { state.visibleCount = size + 8; })) : null,
-    ] : state.error ? m('.ExtShop-actions', [
-      m('p[role=alert]', '帖子主题加载失败。'),
-      button('重新加载', () => loadPostTheme(state), state.busy),
-    ]) : m('p.ExtShop-muted[role=status]', '正在加载帖子主题…')])]);
+      listControls(state, (...args) => loadPostTheme(state, ...args), state.search ? '没有匹配的款式。' : '暂无可装备的款式。'),
+    ]);
   }
 
   const themeAvailability = {
@@ -1249,29 +1340,48 @@
     if (styleAvailability === 'template_unavailable') return '模板暂不可用';
     return !styleAvailability || styleAvailability === 'available' ? '已生效' : themeAvailability[styleAvailability] ?? '款式不可用';
   };
-  const usableShowcase = delivery => Date.parse(delivery.expiresAt) <= Date.now() ? false : showcaseStatus(delivery) === '已生效';
+  function productActions(type, delivery, { close, theme, order, source, label, primary = false } = {}) {
+    if (!delivery || delivery.statusUnavailable || Date.parse(delivery.startsAt) > Date.now()
+        || Date.parse(delivery.expiresAt) <= Date.now()) return [];
+    if (isStyle(type) && delivery.styleVersionId && delivery.styleAvailability === 'available') {
+      if (type === 'style.access') return [editShowcases(primary, close)];
+      if (theme) return [equipThemeButton(theme, delivery.styleVersionId)];
+      return [link('试穿与装备', backpackUrl(app.session.user, order, delivery.styleVersionId, source), {
+        className: primary ? 'Button Button--primary' : 'Button', onclick: close,
+        'aria-label': label ? '试穿与装备 ' + label : undefined,
+      })];
+    }
+    return (delivery.actions ?? []).filter(action => typeof action.path === 'string' && /^\/(?![\/\\])/.test(action.path))
+      .map(action => link(action.label, action.path, { className: 'Button', onclick: close }));
+  }
+
+  function orderActions(order, owner, close) {
+    if (order.status !== 'completed') return null;
+    if (order.delivery?.invitation && !order.delivery.statusUnavailable) {
+      return m(InvitationDelivery, { order, owner, compact: true });
+    }
+    const actions = productActions(order.product.typeKey, order.delivery, { theme: owner.theme, order: order.id, close, primary: true });
+    return actions.length ? actions : link('在背包查看', backpackUrl(app.session.user, order.id), { className: 'Button Button--primary', onclick: close });
+  }
+
   function entitlementView(order) {
-    const { label, startsAt, expiresAt, styleVersionId, styleAvailability } = order.delivery ?? {};
+    const { label, startsAt, expiresAt, styleAvailability } = order.delivery ?? {};
     const startsLater = Date.parse(startsAt) > Date.now();
     const expired = Date.parse(expiresAt) <= Date.now();
     const type = order.product.typeKey;
-    const showcase = type === 'style.access';
-    const status = startsLater ? '尚未生效' : expired ? '已到期'
-      : showcase ? showcaseStatus({ startsAt, styleAvailability }) : (isStyle(type) || type === 'entitlement.access') ? '已生效' : '已交付';
+    const status = order.delivery?.statusLabel ?? (startsLater ? '尚未生效' : expired ? '已到期'
+      : isStyle(type) ? showcaseStatus({ startsAt, styleAvailability }) : type === 'entitlement.access' ? '已生效' : '已交付');
     return m('.ExtShop-itemBody', [label && label !== order.product.name ? m('p', label) : null,
       m('.ExtShop-itemMeta', [m('span', status), startsLater ? m('span.ExtShop-muted', ['生效于 ', time(startsAt)]) : null,
         expiresAt ? m('span.ExtShop-muted', [expired ? '到期于 ' : '有效期至 ', time(expiresAt)]) : null]),
-      showcase && styleVersionId && !expired && !startsLater && status === '已生效' ? editShowcases() : null]);
+    ]);
   }
 
   function checkoutReceipt(shop, checkout, close, browse = close, inline = false) {
-    const user = app.session.user;
     const order = checkout.receipt;
     const completed = order.status === 'completed';
     const delivery = order.delivery;
     const invitation = completed && delivery?.invitationId;
-    const theme = completed && order.product.typeKey === 'style.post-theme' && delivery?.styleVersionId;
-    const showcase = completed && order.product.typeKey === 'style.access' && delivery?.styleVersionId && usableShowcase(delivery);
     const title = completed ? (order.currencyId === null ? '已领取' : '购买完成') : '订单已退款';
     return [
       inline ? m('h3[tabindex=-1]', { oncreate: ({ dom }) => dom.focus() }, title) : m('p', order.product.name),
@@ -1281,13 +1391,12 @@
         ` · ${showAmount(shop, order.totalAmount, order.currencyId)}`,
       ]),
       delivery?.items?.length ? m('details.ExtShop-bundleDelivery', [
-        m('summary', '查看交付明细'), bundleItems(delivery.items, 'receipt', { refunded: !completed }),
+        m('summary', '查看交付明细'), bundleItems(delivery.items, 'receipt', { refunded: !completed, close }),
       ]) : null,
       m('.ExtShop-actions', [
         button('继续逛', browse, !!shop.theme?.busy),
         !invitation ? link('查看订单', orderUrl(order.id), { className: 'Button', onclick: close }) : null,
-        theme && shop.theme ? equipThemeButton(shop.theme, theme) : showcase ? editShowcases(true, close)
-          : completed ? link('在背包查看', backpackUrl(user, order.id), { className: 'Button Button--primary', onclick: close }) : null,
+        orderActions(order, shop, close),
       ]),
     ];
   }
@@ -1328,61 +1437,116 @@
       }
     };
 
+    const bagKinds = { all: '全部', theme: '帖子主题', showcase: '展柜', invitation: '邀请码', other: '其他' };
+
     class BackpackPage extends UserPage {
       oninit(vnode) {
         super.oninit(vnode);
-        const order = m.route.param('order');
-        this.bag = listState({ selected: typeof order === 'string' && /^[1-9][0-9]{0,18}$/.test(order) ? order : null });
-        bindList(this.bag, query(backpackPath, { excludeType: 'style.post-theme' }));
-        this.theme = { actor: viewer(), requested: idParam('theme') };
+        this.order = idParam('order');
+        this.source = idParam('item');
+        this.requested = idParam('theme');
+        this.search = '';
+        this.kind = this.requested ? 'theme' : 'all';
         this.loadUser(m.route.param('username'));
       }
 
       show(user) {
         super.show(user);
-        if (app.session.user?.id() === user.id()) {
+        if (viewer() === user.id()) {
           app.setTitle('背包');
-          loadBackpack(this.bag);
-          loadPostTheme(this.theme);
+          this.refresh();
+        }
+      }
+
+      refresh() {
+        clearTimeout(this.timer);
+        const prior = this.bag;
+        if (prior) prior.removed = true;
+        const bag = this.bag = listState({ search: this.search.trim(), requested: this.requested });
+        if (this.kind === 'theme') {
+          if (prior?.actor === bag.actor) bag.current = prior.current;
+          loadPostTheme(bag);
+        } else {
+          bindList(bag, query('/shop/items', { kind: this.kind, q: bag.search, order: this.order, item: this.source }));
+          loadPage(bag);
         }
       }
 
       onremove(vnode) {
-        this.theme.removed = true;
-        this.bag.removed = true;
+        clearTimeout(this.timer);
+        if (this.bag) this.bag.removed = true;
         super.onremove?.(vnode);
+      }
+
+      toolbar() {
+        if (this.order || this.source) return m('.ExtBag-toolbar', [
+          this.order ? link('订单 #' + this.order, orderUrl(this.order))
+            : this.requested ? link('返回活动奖励', backpackUrl(this.user, null, null, this.source)) : m('strong', '活动奖励'),
+          link('查看全部物品', backpackUrl(this.user), { className: 'Button' }),
+        ]);
+        const theme = this.kind === 'theme';
+        const label = theme ? '搜索主题名称或 #编号' : '搜索物品名称';
+        const search = event => {
+          this.search = event.target.value;
+          clearTimeout(this.timer);
+          if (event.isComposing || this.composing || this.search.trim() === this.bag.search) return;
+          this.timer = setTimeout(() => { this.refresh(); m.redraw(); }, this.search ? 250 : 0);
+        };
+        return m('.ExtBag-toolbar', [
+          m('.ExtBag-nav[role=group][aria-label=物品类别]', Object.entries(bagKinds).map(([kind, title]) =>
+            m('button[type=button]', { key: kind, 'aria-pressed': String(kind === this.kind), onclick: () => {
+              if (this.kind === kind) return;
+              this.kind = kind;
+              this.requested = '';
+              this.refresh();
+            } }, title))),
+          m('input.FormControl[type=search]', { value: this.search, maxlength: 100, placeholder: label, 'aria-label': label,
+            oninput: search,
+            oncompositionstart: () => { this.composing = true; clearTimeout(this.timer); },
+            oncompositionend: event => { this.composing = false; search(event); },
+            onkeydown: event => {
+              if (event.key === 'Enter' && !event.isComposing && !this.composing && this.search.trim() !== this.bag.search) this.refresh();
+            },
+          }),
+        ]);
+      }
+
+      item(item) {
+        const { product, delivery, entitlementId } = item;
+        const bag = this.bag;
+
+        return m('li.ExtShop-item', { key: item.id }, [
+          m('.ExtBag-title', [
+            m('h3', [m('i.icon.fas[aria-hidden=true]', { className: productIcons[product.typeKey] ?? 'fa-box' }), product.name]),
+            !entitlementId ? link('订单 #' + item.id, orderUrl(item.id)) : null,
+          ]),
+          delivery?.statusUnavailable ? m('p', ['状态暂不可用。', button('重试', () => this.refresh(), bag.busy)])
+            : delivery?.invitationId ? m(InvitationDelivery, { order: item, owner: bag }) : entitlementView(item),
+          item.active !== false && productActions(product.typeKey, delivery, { order: this.order, source: this.source }),
+          itemSources(entitlementId),
+        ]);
       }
 
       content() {
         if (!app.session.user) return signedOut('登录后查看自己的背包。');
-        if (this.user.id() !== app.session.user?.id()) return m('p.ExtShop-empty', '背包仅本人可见。');
+        if (this.user.id() !== viewer()) return m('p.ExtShop-empty', '背包仅本人可见。');
         const bag = this.bag;
-        const rows = bag.list.items ?? [];
-        const items = bag.pinned && !rows.some(item => item.id === bag.pinned.id) ? [bag.pinned, ...rows] : rows;
-        const focus = (order, dom) => {
-          if (bag.selected !== order.id || bag.focused) return;
-          bag.focused = true;
-          dom.focus();
-        };
+        if (!bag) return null;
+        const empty = this.source ? '这项奖励当前不可用。' : this.order ? '此订单暂无可用物品。' : bag.search ? '没有匹配的物品。' : '暂无物品。';
         return m('section.ExtShop-backpack', [
           m('.ExtShop-heading', [m('h2', '背包'), link('前往商城', shopUrl(), { className: 'Button' })]),
-          postThemeEquipment(this.theme),
-          bag.notice ? m('p.ExtShop-muted[role=status]', bag.notice) : null,
-          m('ul.ExtShop-list', items.map(order => m('li.ExtShop-item', { key: order.id, tabindex: -1,
-            oncreate: ({ dom }) => focus(order, dom), onupdate: ({ dom }) => focus(order, dom) }, [
-            m('.ExtShop-itemName', [m('h3', order.product.name), m('.ExtShop-muted', `订单 #${order.id}`)]),
-            order.delivery?.invitationId ? m(BackpackInvitation, { order, bag })
-              : isBundle(order.product) ? m('details.ExtShop-bundleDelivery', { open: bag.selected === order.id }, [
-                m('summary', '查看收到的商品'),
-                bundleItems((order.delivery?.items ?? []).filter(item => item.state === 'granted'), 'backpack', { theme: this.theme }),
-                order.delivery?.items?.some(ownedShowcaseItem) ? editShowcases() : null,
-              ]) : entitlementView(order),
-          ]))),
-          listControls(bag, (cursor, retry) => loadBackpack(bag, cursor, retry), '暂无其他物品。'),
+          this.toolbar(),
+          this.kind === 'theme' ? postThemeEquipment(bag) : [
+            m('ul.ExtShop-list', bag.list.items?.map(item => this.item(item))),
+            listControls(bag, (...args) => loadPage(bag, ...args), empty),
+          ],
         ]);
       }
     }
 
+    class CatalogResolver extends core('common/resolvers/DefaultResolver') {
+      makeKey() { return this.routeName; }
+    }
     const routes = {
       'ext.shop': ['/shop', false, '商城', ShopCatalog, () => ({ filters: catalogFilters() })],
       'ext.shop.product': ['/shop/products/:id', false, '商品详情', ProductDetail, () => ({ id: idParam('id'), filters: catalogFilters() })],
@@ -1407,10 +1571,11 @@
                 link('购买记录', ordersUrl(), { className: 'Button', 'aria-current': orders ? 'page' : undefined }),
               ]),
             ]),
-            m('div', m(Panel, { key: JSON.stringify([viewer(), params]), ...params })),
+            m('div', m(Panel, { key: Panel === ShopCatalog ? viewer() : JSON.stringify([viewer(), params]), ...params })),
           ]);
         }
       } };
+      if (Panel === ShopCatalog) app.routes[name].resolverClass = CatalogResolver;
     }
 
     app.routes['ext.shop.backpack'] = { ...app.routes.user, path: '/u/:username/backpack', component: BackpackPage };

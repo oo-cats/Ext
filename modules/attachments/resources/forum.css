@@ -32,7 +32,8 @@ button.ExtAttachments-treeToggle { align-self: stretch; padding: 0; border: 0; b
 .ExtAttachments-breadcrumb { flex: 1 1 9rem; overflow-wrap: anywhere; }
 .ExtAttachments-breadcrumb a[aria-current=page] { color: var(--text-color); font-weight: 600; }
 .ExtAttachments-search { flex: 0 1 17rem; display: flex; align-items: center; gap: .2rem; min-inline-size: 0; }
-.ExtAttachments-search .FormControl { min-inline-size: 0; }
+.ExtAttachments-search .FormControl { flex: 1; min-inline-size: 0; }
+.ExtAttachments-search .Button { flex: none; }
 .ExtAttachments-menu .Dropdown-menu { max-inline-size: calc(100vw - 1.5rem); }
 .ExtAttachments-duplicate span { overflow-wrap: anywhere; }
 .ExtAttachments-edit .ExtCommunity-field { display: grid; gap: .35rem; margin-block-end: .8rem; }
@@ -40,26 +41,41 @@ button.ExtAttachments-treeToggle { align-self: stretch; padding: 0; border: 0; b
 .ExtAttachments-files { list-style: none; padding: 0; }
 .ExtAttachments-file {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: .75rem;
   padding-block: .7rem;
   border-block-start: 1px solid var(--control-bg);
 }
-.ExtAttachments-kind { text-align: center; inline-size: 36px; color: var(--muted-color); }
+.ExtAttachments-listing { min-inline-size: 0; container: attachment-list / inline-size; }
+.ExtAttachments-kind { color: var(--muted-color); text-align: center; }
 .ExtAttachments-info { display: grid; gap: .15rem; min-inline-size: 0; overflow-wrap: anywhere; }
 .ExtAttachments-info small { color: var(--muted-color); }
+.ExtAttachments-info > small { padding-inline-start: 2.75rem; }
 .ExtAttachments-name {
-  max-inline-size: 100%; min-inline-size: 0; padding: 0; border: 0; background: none;
-  color: inherit; font: inherit; font-weight: 600; text-align: start; overflow-wrap: anywhere; cursor: pointer;
+  display: grid; grid-template-columns: 2.75rem minmax(0, 1fr); align-items: center;
+  min-inline-size: 0; justify-self: start; max-inline-size: 100%; min-block-size: 36px;
+  border: 0; padding: 0; background: none; text-align: start; overflow-wrap: anywhere; font: inherit; font-weight: 600;
 }
-.ExtAttachments-name:hover, .ExtAttachments-name:focus-visible { color: var(--link-color); text-decoration: underline; }
+button.ExtAttachments-name { color: var(--link-color); cursor: pointer; }
+button.ExtAttachments-name:hover, .ExtAttachments-name:focus-visible { text-decoration: underline; }
 .ExtAttachments-actions { display: flex; align-items: center; justify-content: end; gap: .15rem; }
 .ExtAttachments-actions .ExtAttachments-copy { color: var(--link-color); }
 .ExtAttachments-renameInput { display: flex; align-items: center; gap: .2rem; }
 .ExtAttachments-renameInput input { min-inline-size: 0; }
 .ExtAttachments-renameError { color: var(--error-color, #a62631); overflow-wrap: anywhere; }
+@container attachment-list (max-width: 23rem) {
+  .ExtAttachments-file { grid-template-columns: minmax(0, 1fr); gap: .25rem; }
+  .ExtAttachments-actions { justify-self: end; flex-wrap: wrap; max-inline-size: 100%; }
+  .ExtAttachments-actions .Button--icon { min-inline-size: 2.75rem; min-block-size: 2.75rem; }
+}
 .ExtAttachments-preview img { display: block; margin-inline: auto; max-inline-size: 100%; max-block-size: 65vh; object-fit: contain; }
+@media (max-width: 380px) {
+  .ExtAttachments-filters .ExtPage-tabs { gap: 0; inline-size: 100%; }
+  .ExtAttachments-filters .ExtPage-tabs > a.Button {
+    flex: 1; justify-content: center; min-inline-size: 44px; padding-inline: .25rem;
+  }
+}
 @media (max-width: 680px) {
   .ExtAttachments-layout { display: block; }
   .ExtAttachments-sidebar { border-inline-end: 0; padding-inline-end: 0; margin-block-end: .8rem; }
@@ -77,6 +93,8 @@ button.ExtAttachments-treeToggle { align-self: stretch; padding: 0; border: 0; b
   .ExtAttachments-treeRow :is(.Dropdown-toggle, .Button--icon) { min-inline-size: 44px; }
   .ExtAttachments-treeRow > a { line-height: 32px; }
   .ExtAttachments-file { gap: .35rem; }
+  .ExtAttachments-name, .ExtAttachments-renameInput input, .ExtAttachments-renameInput .Button { min-block-size: 44px; }
+  .ExtAttachments-renameInput .Button { min-inline-size: 44px; }
   .ExtAttachments-breadcrumb { flex-basis: 100%; }
   .ExtAttachments-search { flex: 1 1 7rem; }
 }

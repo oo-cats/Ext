@@ -1,0 +1,158 @@
+/* Keep native sizing, button roles, validation and dropdown positioning. */
+body.ExtSummer {
+  #modal .Form--centered .Button--block { width: 100%; }
+  #home-link:not(:has(img)) {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 19px;
+    font-weight: 750;
+    color: var(--ext-ink);
+    &:before {
+      content: "";
+      flex: none;
+      width: 35px;
+      height: 34px;
+      background: url("./extensions/local-ext/summer/cat.svg") center / contain no-repeat;
+    }
+  }
+  :where(#header, #modal, #composer, #ext-music, .ExtPage, .IndexPage-nav, .DiscussionPage-nav, .IndexPage-toolbar) {
+    :is(button, a, [role="button"]):focus-visible {
+      outline: 2px solid var(--ext-link);
+      outline-offset: 2px;
+    }
+  }
+
+  #alerts .AlertManager {
+    max-inline-size: calc(100vw - 40px);
+    .Alert { max-width: 100%; overflow-wrap: anywhere; }
+  }
+  .ExtSummer-settings {
+    .Modal-body { display: grid; gap: 20px; background: transparent; padding: 22px; }
+    fieldset { border: none; margin: 0; padding: 0; min-width: 0; }
+    legend { font-weight: 600; font-size: 14px; padding-bottom: 10px; }
+    .Checkbox { margin: 0; }
+  }
+  .ExtSummer-swatches {
+    display: flex;
+    gap: 12px;
+    button {
+      flex: 1;
+      border: 2px solid var(--ext-line);
+      border-radius: 12px;
+      color: var(--ext-ink);
+      padding: 6px;
+      background: transparent;
+      cursor: pointer;
+      &[aria-pressed=true] { border-color: var(--ext-accent); color: var(--ext-accent); }
+    }
+    span { display: block; background: var(--ext-bg); height: 66px; border-radius: 7px; margin-bottom: 6px; }
+    button:first-child span { background: var(--ext-landscape) center / cover; }
+  }
+  .ExtSummer-scheme {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    .ThemeSwitcher .Dropdown-toggle {
+      width: auto;
+      padding: 8px 12px;
+      background: var(--ext-soft);
+      color: var(--ext-ink);
+      .Button-label { display: inline; }
+    }
+  }
+  #composer {
+    .Composer:not(.minimized) {
+      background: var(--ext-panel);
+      .TextEditor-controls { border-top: 1px solid var(--ext-line); padding-top: 8px; }
+      .ComposerBody-header h3, .ComposerBody-header h3 input { color: var(--ext-ink); font-weight: 600; }
+      .TextEditor-toolbar .Button:hover { color: var(--ext-accent); }
+    }
+    .ExtEditorCompletion .Dropdown-menu, .ExtPosts-typographyMenu {
+      border-radius: 10px;
+      background-color: var(--ext-panel);
+      box-shadow: var(--ext-shadow);
+      border: 1px solid var(--ext-line);
+    }
+    .ExtEditorCompletion .Dropdown-menu > li.active > button {
+      color: var(--ext-accent);
+      background: var(--ext-wash);
+    }
+  }
+}
+@media (min-width: 768px) {
+  body.ExtSummer {
+    .Header-title { max-width: 21%; }
+    #home-link { max-width: 100%; white-space: nowrap; overflow: hidden; vertical-align: middle; }
+    .Header-primary .Header-controls > li[class*="item-ext-"] > a {
+      position: relative;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ext-ink);
+      background: transparent;
+      box-shadow: none;
+      .Button-icon { display: none; }
+      &:hover { color: var(--ext-accent); }
+    }
+    .Header-primary .Header-controls > li[class*="item-ext-"].active > a {
+      color: var(--ext-accent);
+      &:after {
+        content: "";
+        width: 24px;
+        height: 3px;
+        background: #ee5284;
+        border-radius: 3px;
+        position: absolute;
+        bottom: -8px;
+        inset-inline: 0;
+        margin: auto;
+      }
+    }
+    .Header-secondary .ExtSummer-open {
+      width: 36px;
+      padding: 8px;
+      .Button-label { display: none; }
+      .Button-icon { font-size: 17px; }
+    }
+    #composer .Composer:not(.fullScreen):not(.minimized) {
+      border-radius: 16px 16px 0 0;
+      box-shadow: 0 -10px 46px #10274521;
+    }
+    #modal {
+      .Modal, .Modal-content { border-radius: var(--ext-radius); }
+      .Modal-header h3 { line-height: 1.4; overflow-wrap: anywhere; }
+      .ExtSummer-settings .Modal-header { padding: 20px; border-bottom: 1px solid var(--ext-line); }
+    }
+    :where(#header, #composer, #ext-music, .ExtPage, .IndexPage-toolbar, .DiscussionPage-nav) .Dropdown.open > .Dropdown-menu {
+      border-radius: 12px;
+      box-shadow: 0 8px 32px #10274524;
+      border: 1px solid var(--ext-line);
+    }
+  }
+}
+@media (min-width: 1100px) {
+  body.ExtSummer #header .Search:not(.Search--active) .Search-input {
+    width: clamp(170px, 16vw, 260px);
+    justify-content: flex-start;
+    padding-inline: 16px;
+    border-radius: 22px;
+    background: var(--ext-soft);
+    color: var(--ext-muted);
+    .Button-label { display: flex; }
+  }
+}
+
+@media (max-width: 767px) {
+  body.ExtSummer {
+    #alerts .AlertManager {
+      inset-inline: 12px;
+      bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+      max-inline-size: none;
+      pointer-events: none;
+      .Alert { pointer-events: auto; }
+    }
+    .ExtSummer-settings .Modal-body { padding: 18px 16px; }
+    .ExtSummer-settings .Button, .ExtSummer-settings .Checkbox { min-block-size: 44px; }
+    .ExtSummer-settings .ExtSummer-scheme { flex-wrap: wrap; gap: 8px; }
+  }
+}

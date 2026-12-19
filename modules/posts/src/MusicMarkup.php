@@ -23,7 +23,7 @@ final class MusicMarkup
     {
         foreach (['track' => ['[a-f0-9]{32}', 'EXTMUSIC'], 'playlist' => ['[1-9][0-9]{0,9}', 'EXTMUSICPLAYLIST']] as $kind => [$id, $name]) {
             $tag = $config->Preg->replace(
-                '~\[\[music:(?<kind>'.$kind.'):(?<target>'.$id.')\|(?<label>[^\[\]\x60\r\n]{1,160})\]\](?<options>\{[^{}\r\n]{0,64}\})?~u',
+                '~\[\[music:(?<kind>'.$kind.'):(?<target>'.$id.')\|(?<label>[^\[\]\x60\r\n]{1,160})\]\](?:[ \t]*(?<options>\{[^{}\r\n]{0,64}\}))?~u',
                 '<span class="ExtMusic-ref" data-kind="{@kind}" data-target="{@target}">'.self::OPTION_ATTRIBUTES
                 .'<span class="ExtMusic-ref-title"><xsl:value-of select="@label"/></span>'
                 .'<button class="ExtMusic-ref-add" type="button" disabled="disabled">加入队列</button></span>'.self::INVALID_OPTIONS,
@@ -33,7 +33,7 @@ final class MusicMarkup
         }
 
         $tag = $config->Preg->replace(
-            '~^[ \t]{0,3}\{\{music\.tracklist\}\}(?<options>\{(?:[^\r\n]{0,64}\}|[^{}\r\n]{0,64}(?=[ \t]*$)))?[ \t]*$~m',
+            '~^[ \t]{0,3}\{\{music\.tracklist\}\}(?:[ \t]*(?<options>\{(?:[^\r\n]{0,64}\}|[^{}\r\n]{0,64}(?=[ \t]*$))))?[ \t]*$~m',
             '<xsl:choose><xsl:when test="@literal">{{music.tracklist}}<xsl:value-of select="@options"/></xsl:when>'
                 .'<xsl:otherwise><div class="ExtMusic-tracklist">'.self::OPTION_ATTRIBUTES.'</div>'.self::INVALID_OPTIONS
                 .'</xsl:otherwise></xsl:choose>',

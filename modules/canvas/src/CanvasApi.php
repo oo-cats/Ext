@@ -106,6 +106,7 @@ final class CanvasApi extends Api
                     fn () => $this->publish($board, $actor, $draftId, $body)),
                 'sessions' => $this->rooms->enter($board, $this->boards->draft($board, Content::token($body['draftId'] ?? null), $actor), $actor, $body),
                 'session' => $this->rooms->update($board, $actor, $session, $body),
+                'removals', 'restrictions' => $this->rooms->moderate($board, $actor, $session, $body, $route['restriction'] ?? null),
                 'seats' => $this->rooms->enter($board, $this->boards->draft($board, Content::token($body['draftId'] ?? null), $actor), $actor, $body, $session),
                 'seat' => $this->rooms->changeSeat($board, $actor, $method, $route, $body),
                 'tickets' => $this->live->ticket($board, $actor, $body),
@@ -130,6 +131,10 @@ final class CanvasApi extends Api
         if ($action === 'draft') {
             Board::require($actor, 'draw');
             return $this->response($this->boards->draftView($this->boards->draft($board, $route['draft'], $actor)));
+        }
+        if ($action === 'members') {
+            Board::require($actor, 'draw');
+            return $this->response($this->rooms->members($board, $actor, $route['session'], $query));
         }
         if ($action === 'snapshot') {
             $room = $this->rooms->summary($board, $actor);
@@ -290,7 +295,7 @@ final class CanvasApi extends Api
             if ((string) $draft->revision !== $expected) {
                 throw new ApiError('draft_revision_conflict');
             }
-            if ($this->boards->table('seats')->where('session_id', $board->session_id)->where('draft_id', $id)
+            if (isset($body['leaseId']) || $this->boards->table('seats')->where('session_id', $board->session_id)->where('draft_id', $id)
                 ->where('expires_at', '>', Board::now())->where('activity_at', '>', Board::now(-300))->exists()) {
                 if (!isset($body['leaseId'], $body['leaseRevision'], $body['clientId'])) {
                     throw new ApiError('draft_in_use');
@@ -319,7 +324,7 @@ final class CanvasApi extends Api
             if ((int) $draft->revision === (int) $expected + 1 && $draft->digest === $digest
                 && $draft->saved_lease === $seat->id && (int) $draft->saved_lease_revision === (int) $seat->revision
                 && (int) $draft->saved_op_seq === $through) {
-                return $this->boards->draftView($draft);
+                return $this->boards->draftReceipt($draft);
             }
             throw new ApiError('draft_revision_conflict');
         }
@@ -328,7 +333,7 @@ final class CanvasApi extends Api
             'revision' => (int) $draft->revision + 1, 'saved_lease' => $seat->id, 'saved_lease_revision' => $seat->revision,
             'saved_op_seq' => $through, 'updated_at' => Board::now()]);
         $this->boards->table('seats')->where('id', $seat->id)->update(['activity_at' => Board::now(), 'expires_at' => Board::now(120)]);
-        return $this->boards->draftView($this->boards->draft($board, $id, $actor));
+        return $this->boards->draftReceipt($this->boards->draft($board, $id, $actor));
     }
 
     private function publish(object $board, User $actor, string $id, array $body): array

@@ -106,6 +106,8 @@
 }
 @media (max-width: 480px) {
   .ExtShowcaseStudio-contentGrid { grid-template-columns: minmax(0, 1fr); }
+  .ExtAdmin-shell .ExtShowcaseStudio-storageRow { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .ExtShowcaseStudio-storageRow > .ExtCommunity-field { grid-column: ~"1 / -1"; }
   .ExtShowcaseStudio-fixture > label:first-child { min-height: 44px; }
 }
 .ExtShowcaseStudio-contracts > summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }

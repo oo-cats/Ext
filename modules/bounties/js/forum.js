@@ -5,12 +5,14 @@
   const registry = flarum.reg;
   const core = id => registry.get('core', id);
   const whenLoaded = (id, install) => registry.onLoad('core', id, module => install(module.default ?? module));
-  const isBounty = composer => window.ExtDocumentTypes?.forComposer(composer)?.typeKey === 'bounty.question';
+  const isBounty = composer => !composer?.extTemplateType && window.ExtDocumentTypes?.forComposer(composer)?.typeKey === 'bounty.question';
   const summary = discussion => discussion?.attribute?.('extBounty');
   const icon = name => m('i.fas.fa-' + name, { 'aria-hidden': 'true' });
   const panelId = 'ExtBounty-settings';
-  const emptyFields = () => ({ currencyId: '', amount: '', collectDays: '', criteria: '' });
-  const labels = { preview: '发布预览', collecting: '征集中', review: '评选中', refundPending: '待退回', awarded: '已发放', refunded: '已退回' };
+  const emptyFields = () => ({ currencyId: '', amount: '', expiresAt: null, criteria: '' });
+  const labels = { preview: '发布预览', collecting: '征集中', refundPending: '待退回', awarded: '已发放', refunded: '已退回' };
+  const day = 86400000;
+  const minute = 60000;
   const cards = new Map();
   const clockOffsets = new WeakMap();
   let timer;
@@ -24,6 +26,11 @@
   const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
   const dateLabel = time => dateFormat.format(Date.parse(time));
   const timeView = time => m('time', { datetime: time }, dateLabel(time));
+  function localDateTime(timestamp) {
+    if (!Number.isFinite(timestamp)) return '';
+    const date = new Date(timestamp);
+    return new Date(timestamp - date.getTimezoneOffset() * minute).toISOString().slice(0, 16);
+  }
   const codeOf = error => error?.response?.errors?.[0]?.code;
   const errorLabel = error => ({
     insufficient_funds: '可用余额不足，请调整悬赏金额。',
@@ -35,7 +42,7 @@
     bounty_amount_out_of_range: '金额超出当前允许范围，请核对悬赏设置。',
     bounty_requires_immediate_publication: '此讨论需要审核，请选择允许即时发布悬赏的标签。',
     bounty_closed: '这笔悬赏已结束，请查看首帖状态。',
-    bounty_expired: '评选已截止，赏金将原路退回。',
+    bounty_deadline_out_of_range: '截止时间已过或超出可设置范围，请重新填写。',
     bounty_changed: '悬赏状态已更新，请重新确认。',
     reply_changed: '回复已编辑，请重新查看后再确认。',
     bounty_reply_ineligible: '此回复已无法参与悬赏。',
@@ -44,18 +51,17 @@
     permission_denied: '你目前没有这项权限。',
   })[codeOf(error)] ?? '暂时未能完成操作，请重试。';
 
-  function remaining(bounty, key) {
+  function remaining(bounty) {
     if (!clockOffsets.has(bounty)) {
       const server = Date.parse(bounty.serverNow);
       clockOffsets.set(bounty, Number.isFinite(server) ? server - Date.now() : 0);
     }
-    return Date.parse(bounty[key]) - Date.now() - clockOffsets.get(bounty);
+    return Date.parse(bounty.expiresAt) - Date.now() - clockOffsets.get(bounty);
   }
 
   function phaseOf(bounty) {
     if (bounty.status !== 'open') return bounty.status;
-    if (bounty.phase === 'refundPending' || remaining(bounty, 'awardUntil') <= 0) return 'refundPending';
-    return bounty.phase === 'review' || remaining(bounty, 'collectUntil') <= 0 ? 'review' : 'collecting';
+    return bounty.phase === 'refundPending' || remaining(bounty) <= 0 ? 'refundPending' : 'collecting';
   }
 
   function updateSummary(discussion, bounty) {
@@ -65,10 +71,10 @@
   }
 
   function eligible(post, bounty) {
-    return bounty?.canAward && ['collecting', 'review'].includes(phaseOf(bounty))
+    return bounty?.canAward && phaseOf(bounty) === 'collecting'
       && post.number() > 1 && !post.isHidden() && post.attribute('isApproved') !== false
       && post.user() && post.user().id() !== app.session.user?.id()
-      && post.createdAt()?.getTime() < Date.parse(bounty.collectUntil);
+      && post.createdAt()?.getTime() < Date.parse(bounty.expiresAt);
   }
 
   function formState(component) {
@@ -121,7 +127,6 @@
       options.policy = policy;
       const fields = fieldsOf(component);
       if (!fields.currencyId) fields.currencyId = policy.currencies[0]?.id ?? '';
-      if (!fields.collectDays) fields.collectDays = String(policy.defaultCollectDays);
       if (policy.enabled && policy.canCreate && policy.currencies.length) {
         loadBalances(component);
       }
@@ -159,12 +164,18 @@
     if (!options.policy.enabled || !options.policy.currencies.length) return { error: '暂时没有可用于悬赏的币种。' };
     if (!currency) return { error: '请选择可用的币种。', field: 'currency' };
     if (amount === null) return { error: '请输入有效金额，精度须符合币种规则。', field: 'amount' };
+    const expiresAt = fields.expiresAt ?? options.policy.defaultExpiresAt;
+    const deadline = Date.parse(expiresAt);
+    const now = Date.now();
+    if (!Number.isFinite(deadline)) return { error: '请填写有效的截止日期和时间。', field: 'expiresAt' };
+    if (deadline <= now || deadline > now + options.policy.maxDays * day) {
+      return { error: '截止时间须在未来 ' + options.policy.maxDays + ' 天内。', field: 'expiresAt' };
+    }
+    if (Array.from(fields.criteria.trim()).length > 300) return { error: '采纳标准最多 300 字。', field: 'criteria' };
     if (form.balanceLoading || form.balanceError || balance == null) return { error: '请先读取当前余额。' };
     const exceeded = limitError(amount, currency, balance);
     if (exceeded) return { error: exceeded, field: 'amount' };
-    if (!/^(?:[1-9]|[12]\d|30)$/.test(fields.collectDays)) return { error: '征集期限应为 1–30 天。', field: 'days' };
-    if (Array.from(fields.criteria.trim()).length > 300) return { error: '采纳标准最多 300 字。', field: 'criteria' };
-    return { currencyId: fields.currencyId, amount, collectDays: Number(fields.collectDays), criteria: fields.criteria.trim() };
+    return { currencyId: fields.currencyId, amount, expiresAt, criteria: fields.criteria.trim() };
   }
 
   const storageKey = () => 'ExtBounty-publish:' + app.session.user?.id();
@@ -196,11 +207,12 @@
 
   function snapshot(component) {
     const fields = component.composer.fields;
+    const bounty = fieldsOf(component);
     return {
       title: component.title(),
       content: fields.content(),
       tagIds: fields.tags?.map(tag => tag.id()).sort() ?? [],
-      fields: { ...fieldsOf(component) },
+      fields: { ...bounty, expiresAt: bounty.expiresAt ?? currentOptions(component)?.policy?.defaultExpiresAt },
     };
   }
 
@@ -214,14 +226,24 @@
   async function verifyPublish(component) {
     const form = formState(component);
     if (form.checking || component.loading || !form.attempt) return;
+    const user = app.session.user, attempt = form.attempt;
+    const draft = window.ExtDrafts?.submission(component.composer.fields);
     form.error = '';
     form.checkMissing = false;
     form.checking = true;
     try {
-      const { discussionId, slug } = await request('/bounties/publish-requests/' + encodeURIComponent(form.attempt.id));
-      if (composerForms.get(app.composer.body) !== component) return;
+      const { discussionId, slug } = await request('/bounties/publish-requests/' + encodeURIComponent(attempt.id));
+      if (user !== app.session.user || composerForms.get(app.composer.body) !== component || form.attempt !== attempt) return;
       clearAttempt(component);
       if (discussionId) {
+        // A recovered request may belong to a previous discussion. Its receipt
+        // must never close a different draft or erase edits made while checking.
+        if (!draft?.current() || !isBounty(component.composer) || component.composer.editor?.composing
+            || window.ExtImagePaste?.pending(component.composer)
+            || JSON.stringify(snapshot(component)) !== JSON.stringify(attempt.snapshot)) {
+          app.alerts.show({ type: 'success' }, '上次悬赏已发布并完成托管，当前编辑内容已保留。');
+          return;
+        }
         app.alerts.show({ type: 'success' }, '悬赏已发布并完成托管。');
         component.composer.hide();
         app.discussions.refresh();
@@ -244,6 +266,7 @@
     const composer = component.composer;
     if (!form.attempt || form.checking || component.loading) return;
     const { snapshot: submitted } = form.attempt;
+    const before = window.ExtDrafts?.submission(composer.fields);
     if ((component.title() || composer.fields.content()) &&
       (component.title() !== submitted.title || composer.fields.content() !== submitted.content) &&
       !window.confirm('恢复上次提交会替换编辑器中的当前标题和正文。是否继续？')) return;
@@ -252,6 +275,11 @@
       await app.tagList?.load(['parent']);
       const tags = submitted.tagIds.map(id => app.store.getById('tags', id));
       if (composerForms.get(composer.body) !== component) return;
+      if (!before?.current() || window.ExtDrafts.submission(composer.fields)?.sent !== before.sent
+          || composer.editor?.composing || window.ExtImagePaste?.pending(composer)) {
+        form.error = '编辑内容已变化或仍有图片待插入，请核对后再恢复。';
+        return;
+      }
       if (tags.some(tag => !tag) || !composer.editor) {
         form.error = '无法恢复上次提交的内容。请检查标签后重新打开编辑器。';
         return;
@@ -301,6 +329,7 @@
         key === 'amount' && cap != null && 'ExtBounty-limit',
         key === 'amount' && available != null && 'ExtBounty-available',
         key === 'amount' && exceeded && errorField !== 'amount' && 'ExtBounty-exceeded',
+        key === 'expiresAt' && 'ExtBounty-deadline-note',
       ].filter(Boolean);
       return { id: 'ExtBounty-' + key,
         'aria-invalid': errorField === key || (key === 'amount' && exceeded) ? 'true' : null,
@@ -316,7 +345,10 @@
       ...fieldAttrs(key), type: 'text', value: fields[name], disabled: component.loading,
       oninput: event => change(name, event.currentTarget.value), ...spec,
     });
-    const validDays = /^(?:[1-9]|[12]\d|30)$/.test(fields.collectDays);
+    const now = Date.now();
+    const expiresAt = fields.expiresAt ?? policy?.defaultExpiresAt;
+    const deadlineValue = state.invalidDeadline?.fields === fields
+      ? state.invalidDeadline.value : localDateTime(Date.parse(expiresAt));
 
     return m('section.ExtBounty-composer', { id: panelId, 'aria-label': '悬赏设置', oncreate: syncOptions, onupdate: syncOptions }, [
       !options || options.loading ? m('p.ExtBounty-note[role=status]', '正在读取悬赏设置…') : null,
@@ -344,6 +376,22 @@
           cap != null ? m('div#ExtBounty-limit', [m('dt', '悬赏上限'), m('dd', amountLabel({ amount: cap, currency }))]) : null,
         ]) : null,
         errorField === 'amount' ? feedback : exceeded ? m('p.ExtBounty-feedback#ExtBounty-exceeded[role=status]', exceeded) : null,
+        m('label.ExtBounty-field.ExtBounty-deadline', [
+          m('span', '悬赏截止'),
+          m('input.FormControl[type=datetime-local]', {
+            ...fieldAttrs('expiresAt'), value: deadlineValue, disabled: component.loading,
+            min: localDateTime((Math.floor(now / minute) + 1) * minute),
+            max: localDateTime(now + policy.maxDays * day),
+            oninput: ({ currentTarget }) => {
+              const value = currentTarget.value;
+              const timestamp = Date.parse(value);
+              const valid = value && localDateTime(timestamp) === value;
+              state.invalidDeadline = value && !valid ? { fields, value } : null;
+              change('expiresAt', valid ? new Date(timestamp).toISOString().slice(0, 19) + 'Z' : '');
+            },
+          }),
+        ]),
+        m('p.ExtBounty-note#ExtBounty-deadline-note', '可设置未来 ' + policy.maxDays + ' 天内的时间。截止前可发奖，逾期未发放会原路退回。'),
         m('details.ExtBounty-details', {
           open: state.detailsOpen ?? Boolean(fields.criteria),
           ontoggle: event => {
@@ -351,21 +399,13 @@
             state.detailsOpen = event.currentTarget.open;
           },
         }, [
-          m('summary', ['征集设置', validDays ? m('span.ExtBounty-detailSummary', ' · ' + fields.collectDays + ' 天') : null]),
-          m('div.ExtBounty-detailFields', [
-            m('label.ExtBounty-field', [
-              m('span', '征集天数'),
-              input('collectDays', 'days', { inputmode: 'numeric', maxlength: 2, placeholder: '1–30' }),
-            ]),
-            m('label.ExtBounty-field', [
-              m('span', '采纳标准（可选）'),
-              m('textarea.FormControl', {
-                ...fieldAttrs('criteria'), value: fields.criteria, maxlength: 300, rows: 2,
-                disabled: component.loading, oninput: event => change('criteria', event.currentTarget.value),
-              }),
-            ]),
+          m('summary', '采纳标准（可选）'),
+          m('div.ExtBounty-field', [
+            m('textarea.FormControl[aria-label=采纳标准]', {
+              ...fieldAttrs('criteria'), value: fields.criteria, maxlength: 300, rows: 2,
+              disabled: component.loading, oninput: event => change('criteria', event.currentTarget.value),
+            }),
           ]),
-          m('p.ExtBounty-note', '征集结束后有 24 小时评选，逾期未发放的赏金会原路退回。'),
         ]),
       ] : null,
       options?.error || (canUse && state.balanceError) ? m('div.ExtBounty-retry', [
@@ -394,18 +434,15 @@
   function cardView(bounty, discussion, preview = false) {
     const phase = preview ? 'preview' : phaseOf(bounty);
     const winner = bounty.winner;
-    const active = phase === 'collecting' || phase === 'review';
+    const active = phase === 'collecting';
     return m('section.ExtBounty-card', { 'aria-label': '悬赏', 'data-phase': phase }, [
       m('div.ExtBounty-cardTop', [
         m('div.ExtBounty-cardAmount', [icon('coins'), m('strong', amountLabel(bounty)), active ? m('span', '已托管') : null]),
         m('span.ExtBounty-status', labels[phase]),
       ]),
       bounty.criteria ? m('p.ExtBounty-cardCriteria', [m('strong', '采纳标准'), bounty.criteria]) : null,
-      active && bounty.awardUntil ? m('div.ExtBounty-dates', [
-        phase === 'collecting' ? m('span', ['征集至 ', timeView(bounty.collectUntil)]) : null,
-        m('span', ['评选截止 ', timeView(bounty.awardUntil)]),
-      ]) : null,
-      phase === 'refundPending' ? m('p.ExtBounty-note', '评选已结束，赏金将原路退回。') : null,
+      (active || preview) && bounty.expiresAt ? m('div.ExtBounty-dates', ['悬赏截止 ', timeView(bounty.expiresAt)]) : null,
+      phase === 'refundPending' ? m('p.ExtBounty-note', '悬赏已截止，赏金将原路退回。') : null,
       phase === 'awarded' && winner && discussion ? m(core('common/components/Link'), {
         className: 'Button Button--link ExtBounty-winnerLink',
         href: app.route.discussion(discussion, winner.number),
@@ -423,10 +460,8 @@
       }
       const bounty = summary(card.discussion);
       if (!bounty || bounty.status !== 'open') continue;
-      for (const key of ['collectUntil', 'awardUntil']) {
-        const ms = remaining(bounty, key);
-        if (ms > 0) after = Math.min(after, ms);
-      }
+      const ms = remaining(bounty);
+      if (ms > 0) after = Math.min(after, ms);
     }
     if (Number.isFinite(after)) timer = setTimeout(() => {
       refreshCards();
@@ -455,18 +490,14 @@
     let bounty = post?.number() === 1 ? summary(discussion) : null;
     const isDraft = preview && !post && isBounty(composer);
     const component = isDraft ? composerForms.get(composer.body) : null;
+    let issue = null;
     if (component) {
-      const state = formState(component);
-      const fields = fieldsOf(component);
-      const currency = choice(component);
-      const amount = currency && minorAmount(fields.amount, currency.scale);
-      const policy = currentOptions(component)?.policy;
-      const available = currency && state.balances?.get(currency.id);
-      bounty = policy?.enabled && policy.canCreate && amount && !limitError(amount, currency, available)
-        ? { currency, amount, criteria: fields.criteria } : null;
+      const checked = validate(component);
+      issue = checked.error;
+      bounty = checked.error ? null : { ...checked, currency: choice(component) };
     }
     let card = cards.get(root);
-    if (post?.isHidden?.() || !bounty) {
+    if (post?.isHidden?.() || (!bounty && !issue)) {
       if (!card) return;
       m.render(card.mount, null);
       card.mount.remove();
@@ -481,7 +512,10 @@
       card = { mount, discussion, preview: isDraft };
       cards.set(root, card);
     }
-    drawCard(card, bounty);
+    if (issue) {
+      card.signature = null;
+      m.render(card.mount, m('p.ExtBounty-feedback[role=alert]', issue));
+    } else drawCard(card, bounty);
     queuePhaseRefresh();
   }
 
@@ -628,7 +662,8 @@
         };
       });
       override(prototype, 'hasChanges', function (original) {
-        return Boolean(isBounty(this.composer) && fieldsOf(this).amount) || original();
+        const fields = isBounty(this.composer) && fieldsOf(this);
+        return Boolean(fields && (fields.amount || fields.expiresAt || fields.criteria)) || original();
       });
       override(prototype, 'onsubmit', function (original, ...args) {
         if (!isBounty(this.composer)) return original(...args);
@@ -669,6 +704,7 @@
         } else if (status >= 400 && status < 500 && code !== 'idempotency_conflict') {
           clearAttempt(this);
           form.error = errorLabel(error);
+          if (code === 'bounty_deadline_out_of_range') form.errorField = 'expiresAt';
           if (code === 'insufficient_funds') loadBalances(this, true);
           else if (['currency_unavailable', 'bounty_amount_out_of_range', 'bounty_creation_disabled'].includes(code)) loadOptions(this);
         } else {
@@ -714,7 +750,7 @@
         const bounty = summary(this.attrs.discussion);
         if (!bounty?.currency) return;
         const phase = phaseOf(bounty);
-        const label = ['collecting', 'review'].includes(phase) ? '悬赏 ' + amountLabel(bounty) : labels[phase];
+        const label = phase === 'collecting' ? '悬赏 ' + amountLabel(bounty) : labels[phase];
         items.add('ext-bounty', m('span.ExtBounty-listLabel', { 'data-phase': phase }, [icon('coins'), label]), 15);
       });
     });

@@ -12,7 +12,7 @@ final class Templates
     public const CUSTOM_TYPE = 'custom';
     public const CUSTOM_SHELL = 'custom.shell';
     public const ANIME_GRID = 'anime-grid';
-    public const ANIME_GRID_LABELS = ['入坑作', '看最多次', '最想安利', '最感动', '最喜欢', '最治愈', '最佳剧情', '最佳画面', '最佳配乐'];
+    public const ANIME_GRID_LABELS = ['入坑作', '重温最多', '最想安利', '最感动', '最喜欢', '最治愈', '最佳剧情', '最佳画面', '最佳配乐'];
     public const ANIME_GRID_LABEL_LIMIT = 20;
     public const WIKI_COLLECTION = 'wiki-collection';
     public const COLLECTION_COUNT = 6;
@@ -26,7 +26,7 @@ final class Templates
             'parts' => ['item' => '帖子行', 'item-title' => '帖子标题', 'summary' => '摘要', 'meta' => '时间及状态']],
         'wiki' => ['key' => 'wiki.covers', 'label' => 'Wiki 精选', 'name' => '封面网格', 'width' => 'half',
             'parts' => ['item' => '条目', 'media' => '封面', 'item-title' => '名称', 'meta' => '分类']],
-        self::ANIME_GRID => ['key' => 'wiki.anime-grid', 'label' => '动画九宫格', 'name' => '九格封面', 'width' => 'half',
+        self::ANIME_GRID => ['key' => 'wiki.anime-grid', 'label' => 'Wiki 九宫格', 'name' => '九格封面', 'width' => 'half',
             'labels' => self::ANIME_GRID_LABELS, 'labelLimit' => self::ANIME_GRID_LABEL_LIMIT,
             'parts' => ['item' => '格子', 'media' => '封面', 'item-title' => '作品标题', 'meta' => '格子标题']],
         self::WIKI_COLLECTION => ['key' => 'wiki.collection', 'label' => '个人收藏', 'name' => '收藏展柜', 'width' => 'half',

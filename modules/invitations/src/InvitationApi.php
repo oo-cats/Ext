@@ -11,13 +11,15 @@ use Laminas\Diactoros\Response\JsonResponse;
 use Local\Ext\Common\Api;
 use Local\Ext\Common\Input;
 use Local\Ext\Common\Tokens;
+use Local\Ext\Wallet\Ledger;
 
 final class InvitationApi extends Api
 {
     private const REWARD_STATES = ['none', 'waiting', 'pending', 'paid', 'blocked', 'skipped'];
 
     public function __construct(private readonly ConnectionInterface $db, private readonly Invitations $invitations,
-        private readonly Rewards $rewards, private readonly Tokens $tokens, private readonly SettingsRepositoryInterface $settings) {}
+        private readonly Rewards $rewards, private readonly Tokens $tokens, private readonly SettingsRepositoryInterface $settings,
+        private readonly Ledger $ledger) {}
 
     protected function dispatch(User $actor, string $method, array $route, array $query, array $body): JsonResponse
     {
@@ -32,8 +34,8 @@ final class InvitationApi extends Api
             return $this->response($this->invitations->ownerDetail($id, $actor->id));
         }
 
-        self::authorize($actor, 'invitations.manage');
         if ($action === 'settings') {
+            self::authorize($actor, 'invitations.manage');
             if ($method === 'PUT') {
                 Input::fields($body, ['signupMode'], ['signupMode']);
                 $this->settings->set(Registration::SETTING, Input::option($body['signupMode'], 'signupMode', ['optional', 'required']));
@@ -41,21 +43,32 @@ final class InvitationApi extends Api
 
             return $this->response(['signupMode' => Registration::normalizeMode($this->settings->get(Registration::SETTING))]);
         }
+        self::authorize($actor, 'invitations.view');
         if ($action === 'reward-retries') {
-            self::authorize($actor, 'wallet.manage');
+            self::authorize($actor, 'invitations.retry');
             Input::fields($body, []);
 
-            return $this->response($this->rewards->retry($id));
+            return $this->response($this->rewards->retry($actor, $id));
         }
         if ($id !== null) {
-            return $this->response($this->adminView($this->invitations->record($id)));
+            Input::fields($query, []);
+            if ($action === 'code-actions') {
+                self::authorize($actor, 'invitations.revoke');
+                $this->invitations->changeCode($actor, $id, $body);
+            }
+            $item = $this->adminView($this->invitations->record($id));
+            if ($actor->hasPermission('local-ext.invitations.revoke')) {
+                $item['lastAction'] = $this->invitations->lastAction($id);
+            }
+
+            return $this->response($item, meta: ['currencies' => $this->ledger->currencyMetadata([$item['currencyId']])]);
         }
-        Input::fields($query, ['orderId', 'rewardStatus', 'limit', 'cursor']);
+        Input::fields($query, ['orderId', 'inviterId', 'inviteeId', 'rewardStatus', 'limit', 'cursor']);
         $table = $this->db->table('ext_invitations')->select(['id', 'order_id', 'inviter_id', 'invitee_id', 'issued_at',
             'expires_at', 'revoked_at', 'redeemed_at', 'confirmed_at', 'reward_currency_id', 'inviter_amount', 'invitee_amount',
             'reward_status', 'reward_transaction_id', 'reward_result', 'next_run_at', 'attempts', 'last_error']);
-        if (isset($query['orderId'])) {
-            $table->where('order_id', Input::id($query['orderId'], 'orderId'));
+        foreach (['orderId' => 'order_id', 'inviterId' => 'inviter_id', 'inviteeId' => 'invitee_id'] as $field => $column) {
+            if (isset($query[$field])) $table->where($column, Input::id($query[$field], $field));
         }
         if (isset($query['rewardStatus'])) {
             $table->where('reward_status', Input::option($query['rewardStatus'], 'rewardStatus', self::REWARD_STATES));

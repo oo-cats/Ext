@@ -19,7 +19,19 @@ final class Runner
             && is_file($this->binary()) && is_executable($this->binary());
     }
 
-    public function execute(array $input, callable $call, float $seconds, bool $typed = false): mixed
+    public function compile(string $source): void
+    {
+        $this->execute([
+            'source' => $source,
+            'context' => (object) [],
+            'apis' => [],
+            'instructions' => 100000,
+            'memory_bytes' => 8 * 1024 * 1024,
+            'compile_only' => true,
+        ], static fn () => throw new Failure('api_stage_denied'), 2);
+    }
+
+    public function execute(array $input, callable $call, float $seconds): mixed
     {
         if (!$this->available()) {
             throw new Failure('runtime_unavailable', 503);
@@ -37,21 +49,17 @@ final class Runner
         $deadline = hrtime(true) + (int) ($seconds * 1_000_000_000);
         $buffer = '';
         $id = 0;
-        $apiFailure = null;
         try {
             stream_set_blocking($pipes[0], false);
             stream_set_blocking($pipes[1], false);
             $this->write($pipes[0], $input, $deadline);
             while (true) {
-                $message = $this->read($pipes[1], $buffer, $deadline, $typed);
+                $message = $this->read($pipes[1], $buffer, $deadline);
                 if (($message['type'] ?? null) === 'result' && array_key_exists('value', $message)) {
                     return $message['value'];
                 }
                 if (($message['type'] ?? null) === 'error') {
                     $reason = $message['error'] ?? '';
-                    if ($reason === 'api_error' && $apiFailure !== null) {
-                        throw $apiFailure;
-                    }
                     throw new Failure(in_array($reason, [
                         'syntax_error', 'script_error', 'instruction_limit', 'memory_limit', 'protocol_error',
                         'isolation_failed', 'serialization_error', 'call_limit',
@@ -62,15 +70,7 @@ final class Runner
                     || !array_is_list($message['args'])) {
                     throw new Failure('runtime_protocol_error', 503);
                 }
-                try {
-                    $response = ['id' => $id, 'ok' => true, 'value' => $call($message['name'], $message['args'], $deadline)];
-                } catch (Failure $failure) {
-                    if ($typed) {
-                        throw $failure;
-                    }
-                    $apiFailure = $failure;
-                    $response = ['id' => $id, 'ok' => false, 'error' => $failure->reason];
-                }
+                $response = ['id' => $id, 'ok' => true, 'value' => $call($message['name'], $message['args'], $deadline)];
                 $this->write($pipes[0], $response, $deadline);
             }
         } finally {
@@ -98,7 +98,7 @@ final class Runner
         }
     }
 
-    private function read($stream, string &$buffer, int $deadline, bool $typed): array
+    private function read($stream, string &$buffer, int $deadline): array
     {
         while (($newline = strpos($buffer, "\n")) === false) {
             $this->wait($stream, false, $deadline);
@@ -113,8 +113,8 @@ final class Runner
         }
 
         try {
-            $decoded = json_decode(substr($buffer, 0, $newline), !$typed, 24, JSON_THROW_ON_ERROR);
-            if ($typed && $decoded instanceof \stdClass) {
+            $decoded = json_decode(substr($buffer, 0, $newline), false, 24, JSON_THROW_ON_ERROR);
+            if ($decoded instanceof \stdClass) {
                 $decoded = (array) $decoded;
             }
         } catch (\JsonException) {

@@ -73,7 +73,10 @@ final readonly class PostActivity
         $wiki = $firsts === [] ? [] : WikiPost::discussions()->whereIntegerInRaw('discussions.id', $firsts)
             ->pluck('id')->flip()->all();
         $metrics = $this->db->table('ext_post_activity')->whereIntegerInRaw('post_id', array_keys($comments))->get()->keyBy('post_id');
+        $saved = $actor->isGuest() ? [] : $this->db->table('ext_post_bookmarks')->where('user_id', $actor->id)
+            ->whereIntegerInRaw('post_id', array_keys($comments))->pluck('post_id')->flip()->all();
         foreach ($comments as $post) {
+            if (!$actor->isGuest()) $post->setAttribute('ext_bookmarked', isset($saved[$post->id]));
             $isWiki = (int) $post->number === 1 && isset($wiki[$post->discussion_id]);
             $post->setAttribute('ext_post_activity', self::counts($metrics->get($post->id), $isWiki) + [
                 'canTip' => self::allowed($actor, $post, 'tip'),
@@ -165,7 +168,10 @@ final readonly class PostActivity
 
         return array_map(static function ($row) use ($users, $currencies) {
             $user = $users->get($row->sender_id ?? $row->user_id);
-            $item = ['id' => (string) $row->entry, 'author' => $user?->display_name, 'occurredAt' => Input::iso($row->time), 'reason' => $row->reason];
+            $item = ['id' => (string) $row->entry, 'author' => $user?->display_name, 'occurredAt' => Input::iso($row->time), 'reason' => $row->reason_hidden ? '' : $row->reason];
+            if (!$row->reason_hidden && $row->reason !== '') {
+                $item['reasonVersion'] = $row->kind ? (string) $row->id : ReasonModeration::version($row);
+            }
             if (!$row->kind) {
                 return $item + ['kind' => 'rating', 'score' => self::score((int) $row->score)];
             }

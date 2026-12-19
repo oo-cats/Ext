@@ -3,7 +3,6 @@
   const { api, button, field, select, toggle, work, feedback, formatAmount, minorAmount, schemaFields, tab, notifySuccess } = window.ExtCommunity;
   const productsPath = '/admin/shop/products';
   const statuses = { draft: '草稿', active: '在售', paused: '已暂停', archived: '已归档' };
-  const positiveInteger = '[1-9][0-9]{0,18}';
   const quiet = { showError: () => false };
   const invitationV1 = item => item?.typeKey === 'invitation.code' && item.typeVersion === 1;
   const rewardFields = [['inviterAmount', '购买者奖励'], ['inviteeAmount', '受邀人奖励']];
@@ -395,7 +394,7 @@
   const bundleItemReason = (product, settlement) => !product?.eligible
     ? bundleMessages[product?.reasonCode] ?? bundleMessages.bundle_item_unavailable
     : receiver(product.settlement) !== receiver(settlement) ? bundleMessages.bundle_item_settlement : '';
-  const bundleItemAction = (icon, label, onclick, disabled = false) =>
+  const iconAction = (icon, label, onclick, disabled = false) =>
     m('button.Button.Button--icon[type=button]', { 'aria-label': label, title: label, onclick, disabled },
       m('i.icon.fas', { className: icon, 'aria-hidden': 'true' }));
 
@@ -501,9 +500,9 @@
               reason ? m('p.ExtCommunity-error', { role: issue?.id === id ? 'alert' : undefined }, reason) : null,
             ]),
             m('.ExtAdmin-toolbar.ExtShop-bundleActions', [
-              bundleItemAction('fa-chevron-up', `上移 ${name}`, () => move(index, -1), index === 0),
-              bundleItemAction('fa-chevron-down', `下移 ${name}`, () => move(index, 1), index === ids.length - 1),
-              bundleItemAction('fa-times', `移除 ${name}`, () => changeIds(ids.filter(value => value !== id))),
+              iconAction('fa-chevron-up', `上移 ${name}`, () => move(index, -1), index === 0),
+              iconAction('fa-chevron-down', `下移 ${name}`, () => move(index, 1), index === ids.length - 1),
+              iconAction('fa-times', `移除 ${name}`, () => changeIds(ids.filter(value => value !== id))),
             ]),
           ]);
         })) : null,
@@ -626,7 +625,7 @@
               state.priceErrors.delete(row.localId);
             }, { inputmode: currency?.scale ? 'decimal' : 'numeric', required: true, maxlength: 28,
               'aria-invalid': state.priceErrors.has(row.localId) ? 'true' : undefined }),
-            button('移除价格', () => remove(row)),
+            iconAction('fa-times', currency ? '移除' + currency.name + '价格' : '移除此价格', () => remove(row)),
           ]),
           state.priceErrors.has(row.localId) ? m('small.ExtCommunity-error[role=alert]', state.priceErrors.get(row.localId)) : null,
         ]);
@@ -768,6 +767,7 @@
     view({ state }) {
       return m('section.ExtAdmin-page.ExtAdmin-stack', state.record ? productEditor(state) : [
         m('.ExtAdmin-heading', [m('h2', '商品'),
+          managementLink('orders', '订单与退款'),
           button('新建商品', () => editProduct(state, blank()), state.busy || !state.types?.length, true)]),
         m('fieldset.ExtAdmin-toolbar', { disabled: state.busy || !state.types }, select('销售状态', state.status,
           [['', '全部商品'], ...Object.entries(statuses)], value => {
@@ -801,172 +801,41 @@
     },
   };
 
-  const OrderAdmin = {
-    oninit({ state }) { state.orderId = state.reason = ''; },
-    view({ state }) {
-      const order = state.order;
-      const lookup = event => {
-        event.preventDefault();
-        work(state, async () => {
-          const { data, meta } = await api(`/shop/orders/${encodeURIComponent(state.orderId)}`);
-          state.order = data;
-          state.currencies = meta?.currencies;
-          state.reason = state.reasonError = '';
-        });
-      };
-      const refund = event => {
-        event.preventDefault();
-        if (!window.confirm(`确认对订单 #${order.id} 全额退款？`)) return;
-        work(state, async () => {
-          state.reasonError = '';
-          const { data } = await api(`/admin/shop/orders/${order.id}/refunds`, 'POST', { reason: state.reason }, {
-            showError(error) {
-              if (error.response?.errors?.[0]?.source?.pointer !== '/reason') return true;
-              state.reasonError = '请检查退款理由。';
-              return false;
-            },
-          });
-          state.order = { ...order, status: 'refunded', refund: data };
-          state.reason = '';
-          notifySuccess('退款已完成。');
-        });
-      };
-      const currency = state.currencies?.[order?.currencyId];
-      return m('section.ExtAdmin-page.ExtAdmin-stack', [
-        m('.ExtAdmin-heading', m('h2', '订单与退款')),
-        m('form.ExtAdmin-panel', { onsubmit: lookup },
-          m('fieldset.ExtAdmin-toolbar.ExtShop-orderLookup', { disabled: state.busy }, [
-            field('订单 ID', state.orderId, value => {
-              state.orderId = value;
-              state.order = null;
-              state.reason = state.error = state.errorCode = state.reasonError = '';
-            }, { required: true, inputmode: 'numeric', pattern: positiveInteger }),
-            m('button.Button.Button--primary[type=submit]', '查找订单'),
-          ])),
-        feedback(state),
-        order ? m('section.ExtAdmin-panel.ExtAdmin-stack', [
-          m('.ExtAdmin-heading', [m('h3', order.product.name), m('.ExtAdmin-meta', order.status === 'refunded' ? '已退款' : '已成交')]),
-          m('p.ExtAdmin-meta', [
-            `订单 #${order.id} · 数量 ${order.quantity} · 总额 `,
-            currency ? `${formatAmount(order.totalAmount, currency.scale)} ${currency.name}`
-              : order.currencyId ? `${order.totalAmount}（最小单位）` : '免费',
-          ]),
-          order.product.typeKey === bundleType && order.delivery?.items?.length
-            ? m('ul.ExtAdmin-list', order.delivery.items.map(item => m('li.ExtAdmin-row', { key: item.itemNo }, [
-              m('span', item.name), m('span.ExtAdmin-meta',
-                item.state === 'already_owned' ? '购买时已拥有' : order.status === 'refunded' ? '本单权益已撤销' : '由本单发放'),
-            ]))) : null,
-          order.status !== 'refunded' ? m('form', { onsubmit: refund },
-            m('fieldset.ExtAdmin-toolbar', { disabled: state.busy }, [
-              field('退款理由', state.reason, value => {
-                state.reason = value;
-                state.reasonError = '';
-              }, { required: true, maxlength: 1000, 'aria-invalid': state.reasonError ? 'true' : undefined,
-                'aria-describedby': state.reasonError ? 'ExtShop-refund-reason-error' : undefined }),
-              m('button.Button[type=submit]', { disabled: !state.reason.trim() }, '全额退款'),
-            ]),
-            state.reasonError ? m('p#ExtShop-refund-reason-error[role=alert].ExtCommunity-error', state.reasonError) : null,
-          ) : null,
-        ]) : null,
-      ]);
-    },
-  };
+  const managementLink = (section, label) => m('a.Button.Button--link', {
+    href: app.forum.attribute('baseUrl').replace(/\/$/, '') + '/manage/' + section,
+  }, label);
 
-  const invitationsPath = '/admin/invitations';
-  const invitationStates = { available: '可使用', redeemed: '已使用', expired: '已过期', revoked: '已撤销' };
-  const rewardStates = { none: '无奖励', waiting: '等待使用邀请码或确认邮箱', pending: '待发放', paid: '已到账', blocked: '发放失败', skipped: '已取消' };
-  const rewardIssues = {
-    invitee_deleted: '受邀人的账号已删除，无法发放奖励。',
-    currency_not_found: '找不到奖励币种。',
-    currency_unavailable: '奖励币种已停用，重新启用后可重试。',
-    insufficient_funds: '发放奖励的账户余额不足，补足后可重试。',
-    idempotency_conflict: '已有的发奖记录与本次奖励不一致，请核对钱包流水。',
-    transaction_retry: '发放奖励时遇到冲突，请重试。',
-    invalid_transfer: '奖励设置有误，暂无法发放。',
-    amount_out_of_range: '奖励金额超出了允许范围。',
-  };
-  const requiresReview = new Set(['invitee_deleted', 'currency_not_found', 'idempotency_conflict', 'invalid_transfer', 'amount_out_of_range']);
-
+  const settingsPath = '/admin/invitations/settings';
   const InvitationAdmin = {
     oninit({ state }) {
-      state.orderId = state.rewardStatus = '';
-      work(state, () => this.open(state));
-    },
-    async open(state) {
-      const [{ data }] = await Promise.all([api(`${invitationsPath}/settings`), this.load(state, {})]);
-      state.signupMode = state.savedMode = data.signupMode;
-    },
-    async load(state, filters, cursor) {
-      const query = new URLSearchParams(filters);
-      if (cursor) query.set('cursor', cursor);
-      const { data, meta } = await api(query.size ? `${invitationsPath}?${query}` : invitationsPath);
-      state.invitations = cursor ? [...state.invitations, ...data] : data;
-      state.filters = filters;
-      state.cursor = meta.nextCursor;
+      this.reload = () => work(state, async () => {
+        const { data } = await api(settingsPath);
+        state.mode = state.saved = data.signupMode;
+      });
+      this.reload();
     },
     view({ state }) {
-      const applyFilters = event => {
-        event.preventDefault();
-        state.notice = '';
-        work(state, () => this.load(state, {
-          ...(state.orderId ? { orderId: state.orderId } : {}),
-          ...(state.rewardStatus ? { rewardStatus: state.rewardStatus } : {}),
-        }));
-      };
       return m('section.ExtAdmin-page.ExtAdmin-stack', [
-        m('.ExtAdmin-heading', m('h2', '邀请码')),
+        m('.ExtAdmin-heading', [m('h2', '邀请码'), managementLink('invitations', '查看邀请与奖励')]),
         feedback(state),
-        state.signupMode === undefined ? (state.error
-          ? m('.ExtAdmin-toolbar', button('重试', () => work(state, () => this.open(state)), state.busy)) : null) : [
-          m('details.ExtAdmin-panel', [
-            m('summary', '注册设置'),
-            m('fieldset.ExtAdmin-toolbar', { disabled: state.busy }, [
-              select('注册时的邀请码', state.signupMode, [['optional', '可选'], ['required', '必填']], mode => { state.signupMode = mode; }),
-              button('保存注册设置', () => work(state, async () => {
-                const { data } = await api(`${invitationsPath}/settings`, 'PUT', { signupMode: state.signupMode });
-                state.signupMode = state.savedMode = data.signupMode;
-                state.notice = '注册设置已保存。';
-              }), state.signupMode === state.savedMode),
-            ]),
+        state.mode === undefined ? (state.error ? button('重试', this.reload, state.busy) : null)
+          : m('fieldset.ExtAdmin-toolbar', { disabled: state.busy }, [
+            select('注册时的邀请码', state.mode, [['optional', '可选'], ['required', '必填']], mode => { state.mode = mode; }),
+            button('保存注册设置', () => work(state, async () => {
+              const { data } = await api(settingsPath, 'PUT', { signupMode: state.mode });
+              state.mode = state.saved = data.signupMode;
+              notifySuccess('注册设置已保存。');
+            }), state.mode === state.saved),
           ]),
-          m('form', { onsubmit: applyFilters }, m('fieldset.ExtAdmin-toolbar', { disabled: state.busy }, [
-            field('订单 ID', state.orderId, value => { state.orderId = value; }, { inputmode: 'numeric', pattern: positiveInteger }),
-            select('奖励状态', state.rewardStatus, [['', '全部'], ...Object.entries(rewardStates)], value => { state.rewardStatus = value; }),
-            m('button.Button[type=submit]', '查询邀请码'),
-          ])),
-          state.invitations.length ? m('ul.ExtAdmin-list', state.invitations.map(invitation => m('li.ExtAdmin-row', { key: invitation.id }, [
-            m('div', [
-              m('strong', `邀请码 #${invitation.id}`),
-              m('p.ExtAdmin-meta', [
-                `订单 #${invitation.orderId} · ${invitationStates[invitation.status] ?? '状态未知'} · `,
-                rewardStates[invitation.rewardStatus] ?? '奖励状态未知',
-              ]),
-              invitation.inviterId ? m('p.ExtAdmin-meta', `购买者 #${invitation.inviterId}${invitation.inviteeId ? ` · 受邀人 #${invitation.inviteeId}` : ''}`) : null,
-              invitation.lastError ? m('p.ExtCommunity-error', Object.hasOwn(rewardIssues, invitation.lastError)
-                ? rewardIssues[invitation.lastError] : '暂时无法发放奖励，请检查币种和发奖记录。') : null,
-            ]),
-            invitation.rewardStatus === 'blocked' && !requiresReview.has(invitation.lastError) ? button('重试发奖', () => work(state, async () => {
-              const { data } = await api(`${invitationsPath}/${invitation.id}/reward-retries`, 'POST', {});
-              Object.assign(invitation, { lastError: null }, data);
-              if (state.filters.rewardStatus && invitation.rewardStatus !== state.filters.rewardStatus) {
-                state.invitations = state.invitations.filter(item => item.id !== invitation.id);
-              }
-              state.notice = '发奖状态已更新。';
-            }), state.busy) : null,
-          ]))) : m('p.ExtAdmin-meta', '没有符合条件的邀请码。'),
-          state.cursor ? m('.ExtAdmin-toolbar', button('加载更多邀请码',
-            () => work(state, () => this.load(state, state.filters, state.cursor)), state.busy)) : null,
-        ],
       ]);
     },
   };
 
   app.initializers.add('local-ext-invitations-admin', () => {
-    app.registry.registerPermission({ icon: 'fas fa-ticket-alt', label: '管理商城邀请码', permission: 'local-ext.invitations.manage' }, 'moderate', -25);
+    app.registry.registerPermission({ icon: 'fas fa-ticket-alt', label: '设置注册时的邀请码要求', permission: 'local-ext.invitations.manage' }, 'moderate', -25);
   });
 
   tab('admin', 'shop', '商品', ProductAdmin);
-  tab('admin', 'shop-orders', '订单与退款', OrderAdmin);
   tab('admin', 'shop-invitations', '邀请码', InvitationAdmin);
 })();
 module.exports = {};

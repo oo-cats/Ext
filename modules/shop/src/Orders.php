@@ -10,6 +10,7 @@ use Local\Ext\Common\Api;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
 use Local\Ext\Common\Tokens;
+use Local\Ext\Common\Operations;
 use Local\Ext\Lua\Business\Decisions;
 use Local\Ext\Lua\V2\Events;
 use Local\Ext\Wallet\Ledger;
@@ -34,11 +35,14 @@ final readonly class Orders
             'quantity' => $quantity, 'currencyId' => $currency, 'unitAmount' => $order['unitAmount'], 'input' => (object) $order['input'],
             'evidence' => $order['evidence'], 'policy' => $policy, 'expires' => $expires];
         $token = $this->tokens->pack('shop.quote', $terms);
+        $balance = $currency === null ? null : $this->ledger->balance($currency, Ledger::user($buyer->id));
 
         return ['quoteToken' => $token, 'productId' => $id, 'productRevision' => $terms['revision'],
             'currencyId' => $currency, 'quantity' => $quantity, 'unitAmount' => $order['unitAmount'],
             'totalAmount' => $order['totalAmount'], 'expiresAt' => gmdate('Y-m-d\TH:i:s\Z', $expires),
-            'fulfillment' => $order['fulfillment']];
+            'fulfillment' => $order['fulfillment'],
+            'balance' => $balance === null ? null : (string) $balance,
+            'shortfall' => (string) max(0, (int) $order['totalAmount'] - ($balance ?? 0))];
     }
 
     public function purchase(User $buyer, array $body): array
@@ -105,23 +109,68 @@ final readonly class Orders
         }, 3);
     }
 
+    private static function canReverse(User $actor): bool
+    {
+        return $actor->hasPermission('local-ext.wallet.manage') || $actor->hasPermission('local-ext.wallet.reverse');
+    }
+
+    public function eligibility(User $actor, object $order, bool $member = false): array
+    {
+        $reason = $this->refundBlocker($actor, $order, $member);
+
+        return ['allowed' => $reason === null, 'reason' => $reason];
+    }
+
+    private function refundBlocker(User $actor, object $order, bool $member): ?string
+    {
+        if ($order->status === 'refunded') return 'already_refunded';
+        if (!$member && !$actor->hasPermission('local-ext.shop.refund')) return 'read_only';
+        if (!$member && $order->payment_id !== null && !self::canReverse($actor)) return 'payment_permission';
+
+        $snapshot = Input::decode($order->snapshot);
+        if (!$snapshot['refundable']) return 'not_refundable';
+        $product = $snapshot['product'];
+        $provider = $this->registry->find('products', $product['typeKey'], $product['typeVersion'])['provider'] ?? null;
+        if (!$provider instanceof RefundableProductType) return 'provider_unavailable';
+        $context = new DeliveryContext($this->db, $actor, (string) $order->buyer_id, (string) $order->id,
+            $snapshot, gmdate('Y-m-d H:i:s'));
+        $blocker = $provider->refundBlocker($context, Input::decode($order->receipt));
+        if ($blocker !== null) return $blocker;
+
+        // A buyer may still file a request when the seller must replenish their balance.
+        $settlement = $snapshot['settlement'];
+        if (!$member && $order->payment_id !== null && $settlement['mode'] === 'account'
+            && $this->ledger->balance($snapshot['currencyId'], Ledger::user($settlement['accountId'])) < (int) $snapshot['totalAmount']) {
+            return 'settlement_unavailable';
+        }
+
+        return null;
+    }
+
     public function refund(User $actor, string $id, array $body): array
     {
         Api::authorize($actor, 'shop.refund');
-        Input::fields($body, ['reason'], ['reason']);
+        Input::fields($body, ['reason', 'refundRequestId'], ['reason']);
+        $requestId = isset($body['refundRequestId']) ? Input::id($body['refundRequestId'], 'refundRequestId') : null;
         $reason = trim(Input::text($body['reason'], 'reason', 1000));
         $initial = $this->record($id);
-        if ($initial->payment_id !== null && !$actor->hasPermission('local-ext.wallet.manage')) {
-            Api::authorize($actor, 'wallet.reverse');
+        if ($initial->payment_id !== null && !self::canReverse($actor)) {
+            throw new ApiError('permission_denied', 403);
         }
 
-        return $this->db->transaction(function () use ($actor, $id, $initial, $reason): array {
+        return $this->db->transaction(function () use ($actor, $id, $initial, $reason, $requestId): array {
             $this->db->table('users')->where('id', $initial->buyer_id)->lockForUpdate()->first();
             $this->catalog->product((string) $initial->product_id, true);
             $order = $this->record($id, true);
             if ($order->status === 'refunded') {
                 return [$this->refundView($this->db->table('ext_shop_refunds')->where('order_id', $id)->first(), Input::decode($order->snapshot)), false];
             }
+            $requests = $this->db->table('ext_shop_refund_requests')->where('pending_order_id', $id);
+            $pending = (clone $requests)->lockForUpdate()->first(['id']);
+            if (($pending ? (string) $pending->id : null) !== $requestId) {
+                throw new ApiError('refund_request_changed');
+            }
+
             $snapshot = Input::decode($order->snapshot);
             $provider = $this->registry->require('products', $snapshot['product']['typeKey'], $snapshot['product']['typeVersion'])['provider'];
             if (!$snapshot['refundable'] || !$provider instanceof RefundableProductType) {
@@ -144,6 +193,12 @@ final readonly class Orders
             $refund = ['order_id' => $id, 'actor_id' => $actor->id, 'reason' => $reason, 'payment_id' => $payment, 'refunded_at' => $now];
             $refund['id'] = $this->db->table('ext_shop_refunds')->insertGetId($refund);
             $this->db->table('ext_shop_orders')->where('id', $id)->update(['status' => 'refunded']);
+            if ($pending) {
+                $requests->update(['refund_id' => $refund['id'], 'reviewer_id' => $actor->id,
+                    'reviewed_at' => $now, 'pending_order_id' => null]);
+            }
+            Operations::record($this->db, $actor, 'shop.refund', 'shop.refund', 'order', $id,
+                userId: (string) $order->buyer_id, reference: (string) $refund['id']);
             Events::record($this->db, 'shop.order.refunded', 'order:'.$id, (string) $actor->id,
                 (string) $order->buyer_id, 'product:'.$order->product_id, ['order_id' => $id, 'product_id' => (string) $order->product_id]);
 
@@ -188,6 +243,7 @@ final readonly class Orders
                 'paymentId' => $row->payment_id === null ? null : (string) $row->payment_id,
                 'delivery' => $delivery, 'completedAt' => Input::iso($row->completed_at),
                 'refund' => $refund ? $this->refundView($refund, $snapshot) : null];
+            if ($audit) $item['buyerId'] = (string) $row->buyer_id;
             if ($audit && $refund) {
                 $item['refundAudit'] = ['actorId' => (string) $refund->actor_id, 'reason' => $refund->reason];
             }
@@ -248,7 +304,8 @@ final readonly class Orders
         }
         $provider = $entry['provider'];
         $selections = [Catalog::selection($product, $currency, $quantity, $input)];
-        $offers = $provider instanceof BundleProduct ? $provider->inspectMany($buyer, $selections, $lock)
+        $offers = $provider instanceof BundleProduct || $provider instanceof Entitlements
+            ? $provider->inspectMany($buyer, $selections, $lock)
             : $provider->inspectMany($buyer, $selections);
         $offer = $offers[$product['id']] ?? [];
         if (!($offer['available'] ?? false)) {

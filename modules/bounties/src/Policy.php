@@ -14,6 +14,7 @@ use Local\Ext\Posts\Documents\Templates;
 
 final readonly class Policy
 {
+    public const MAX_DAYS = 30;
     private const DEFAULT_DAYS = 7;
 
     public function __construct(private ConnectionInterface $db, private Rules $rules, private Templates $templates) {}
@@ -30,7 +31,8 @@ final readonly class Policy
         }
 
         return ['enabled' => $currencies !== [], 'canCreate' => $canCreate,
-            'defaultCollectDays' => self::DEFAULT_DAYS, 'currencies' => $currencies];
+            'defaultExpiresAt' => gmdate('Y-m-d\TH:i:00\Z', time() + self::DEFAULT_DAYS * 86400),
+            'maxDays' => self::MAX_DAYS, 'currencies' => $currencies];
     }
 
     public function adminConfig(): array
@@ -42,27 +44,6 @@ final readonly class Policy
     private static function currency(object $row): array
     {
         return ['id' => (string) $row->id, 'name' => $row->name, 'scale' => (int) $row->scale, 'enabled' => (bool) $row->enabled];
-    }
-
-    public static function normalizeLimits(ConnectionInterface $db, array $input): array
-    {
-        $limits = [];
-        $known = null;
-        foreach ($input as $index => $value) {
-            $field = "bountyLimits/$index";
-            $entry = Input::object($value, $field);
-            Input::fields($entry, ['id', 'max'], ['id', 'max']);
-            $id = Input::id($entry['id'], "$field/id");
-            $max = Input::amount($entry['max'], "$field/max");
-            $known ??= $db->table('ext_currencies')->pluck('id')->flip()->all();
-            if (!isset($known[$id]) || isset($limits[$id])) {
-                Input::bad("$field/id");
-            }
-            $limits[$id] = ['id' => $id, 'max' => (string) $max];
-        }
-        ksort($limits, SORT_NUMERIC);
-
-        return array_values($limits);
     }
 
     public function check(User $actor, string $currency, int $amount, array $tagIds): void
@@ -95,6 +76,10 @@ final readonly class Policy
         $rules = $this->rules->snapshot()['rules'];
         $type = $this->rules->resolve($tagIds, $rules);
 
-        return ($type['typeKey'] ?? null) === BountyDocument::TYPE ? $this->templates->bountyLimits($tagIds, $rules, $type) : null;
+        if (($type['typeKey'] ?? null) !== BountyDocument::TYPE) {
+            return null;
+        }
+
+        return TemplateLimits::merge($this->templates->matchingLimits($tagIds, $rules, $type));
     }
 }

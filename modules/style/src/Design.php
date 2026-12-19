@@ -81,8 +81,7 @@ final class Design
             return $draft;
         }
 
-        // Older drafts predate the rule editor. Published versions already
-        // contain immutable CSS and do not need a conversion.
+        // Only drafts created before the rule editor need conversion.
         $rules = [];
         $visual = ['radius' => 'border-radius', 'padding' => 'padding', 'borderWidth' => 'border-width',
             'fontSize' => 'font-size', 'align' => 'text-align'];

@@ -54,16 +54,24 @@
   function draftBlock(block, data) {
     if (block === 'cover') return image(data.image, data.infobox.title);
     if (block === 'tags') return tagsView(data.tags, true);
+    if (block === 'related') {
+      const items = data.related?.items ?? [];
+      if (!items.length) return m('p.ExtWiki-note', '暂无关联条目');
+      return [
+        m('ul', items.map(item => m('li', { key: item.id }, [image(item.image, '', 'ExtWiki-thumb'), item.title]))),
+        data.related.next ? m('small', '预览前 ' + items.length + ' 个条目') : null,
+      ];
+    }
     return info(block, data.infobox);
   }
 
-  function renderDraft(root, nodes, source) {
-    const key = JSON.stringify(source);
+  function renderDraft(root, nodes, source, composer, book, sample) {
+    const key = JSON.stringify([source, book]);
     let state = drafts.get(root);
     if (state?.key === key) {
       const previous = state.nodes;
       state.nodes = nodes;
-      if (nodes.some(({ mount }) => !previous.some(node => node.mount === mount))) state.draw(state.data, state.error);
+      if (book?.fieldCitations?.length || sample || nodes.some(({ mount }) => !previous.some(node => node.mount === mount))) state.draw(state.data, state.error);
       return;
     }
     state?.request.abort();
@@ -73,9 +81,23 @@
     const draw = state.draw = (data, error) => {
       state.data = data;
       state.error = error;
+      if (data && (book?.fieldCitations?.length || sample)) {
+        const labels = data.linked ?? [];
+        if (sample) {
+          const row = { key: 'sample', title: sample.title, url: sample.url, publication: 'Bangumi' };
+          window.ExtBibliography.render(root, { bibliography: [row], fieldCitations:
+            (data.addedFields ?? []).map(field => ({ ...field, key: row.key })) }, null, true);
+        } else window.ExtBibliography.render(root, { ...book, fieldCitations: labels }, null, true);
+      }
       for (const { mount, block } of state.nodes) {
         if (!mount.isConnected) continue;
-        const body = error ? m('p', { role: 'alert' }, '无法预览资料，请检查 YAML 格式、标签和图片权限。')
+        const line = Number(error?.detail?.match(/第\s*(\d+)\s*行/)?.[1]);
+        const body = error ? m('p', { role: 'alert' }, [
+          /[\u4e00-\u9fff]/.test(error.detail) ? error.detail : '无法预览资料，请检查 YAML 格式、标签和图片权限。',
+          line && composer?.editor ? m('button.Button.Button--link[type=button]', {
+            onclick: () => window.ExtEditorCompletion.focusLine(composer, line, source.content),
+          }, '定位') : null,
+        ])
           : data ? draftBlock(block, data)
             : m('p', { role: 'status' }, '正在读取资料预览…');
         m.render(mount, m('section.ExtWiki-panel', { 'aria-label': titles[block.split('|')[0]] }, body));
@@ -89,8 +111,8 @@
           method: 'POST', body: source, signal: state.request.signal,
         });
         if (drafts.get(root) === state) draw(data, false);
-      } catch {
-        if (!state.request.signal.aborted) draw(null, true);
+      } catch (error) {
+        if (!state.request.signal.aborted) draw(null, error);
       }
     }, 200);
   }
@@ -120,17 +142,17 @@
     return requests.get(path);
   }
 
-  function referenceCard(item, inert) {
+  function referenceCard(item, inert, anchor, label) {
     const { category, summary, image: picture } = item.card;
     const body = [
       image(picture, '', 'ExtWiki-cardImage'),
       m('span.ExtWiki-cardBody', [
-        m('strong', item.title),
+        m('strong', label || item.title),
         category ? m('span.ExtWiki-cardCategory', category.name) : null,
         summary ? m('span.ExtWiki-cardSummary', summary) : null,
       ]),
     ];
-    return inert ? m('span.ExtWiki-card', body) : link(discussionPath(item.id), body, { className: 'ExtWiki-card' });
+    return inert ? m('span.ExtWiki-card', body) : link(discussionPath(item.id) + anchor, body, { className: 'ExtWiki-card' });
   }
 
   function renderReference(state, content) {
@@ -164,70 +186,103 @@
           const item = items.get(id);
           for (const state of byId.get(id)) {
             if (!current(state)) continue;
-            if (state.card && item?.card) renderReference(state, referenceCard(item, inert));
-            else if (!state.card && item) renderReference(state, inert ? m('span', state.label) : link(discussionPath(item.id), state.label));
-            else if (state.mount) renderReference(state, state.label);
+            if (state.card && item?.card) renderReference(state, referenceCard(item, inert, state.fragment, state.label));
+            else if (!state.card && item) {
+              const label = state.label || item.title;
+              renderReference(state, inert ? m('span', label) : link(discussionPath(item.id) + state.fragment, label));
+            } else renderReference(state, state.label || '条目不可用');
           }
         }
       } catch {
-        for (const id of cardIds) {
+        for (const id of batch) {
           for (const state of byId.get(id)) {
-            if (!state.card || !current(state)) continue;
+            if (!current(state)) continue;
             renderReference(state, [state.label, ' ', m('button.Button.Button--link[type=button]', {
               onclick: () => {
                 renderReference(state, state.label);
                 resolveReferences(root, [state], preview);
               },
-            }, '重试加载卡片')]);
+            }, '重新加载引用')]);
           }
         }
       }
     }
   }
 
-  function ratingDistribution(rating) {
-    return m('.ExtWiki-ratingDistribution', [
-      m('ol.ExtWiki-ratingHistogram', { 'aria-hidden': 'true' }, rating.histogram.map((count, index) => {
-        const score = index + 1;
-        const percent = count / rating.count * 100;
+  // Rank is one-based. Each bin represents all votes for one integer score.
+  function medianScore({ distribution, count }) {
+    const lower = Math.ceil(count / 2);
+    const upper = Math.floor(count / 2) + 1;
+    let total = 0;
+    let first;
+    for (const [index, votes] of distribution.entries()) {
+      total += votes;
+      if (total >= lower) first ??= index + 1;
+      if (total >= upper) return (first + index + 1) / 2;
+    }
+  }
 
-        return m('li', { key: score, title: `${score} 分 · ${count} 人 · ${percent.toFixed(1)}%` }, [
-          m('span.ExtWiki-ratingBar', count ? m('span', { style: { height: `${percent}%` } }) : null),
-          score,
-        ]);
-      })),
-      m('details.ExtWiki-ratingDetails', [
-        m('summary', '评分分布明细'),
-        m('ul.ExtWiki-ratingCounts', rating.histogram.map((count, index) => m('li', `${index + 1} 分 · ${count} 人`))),
-        rating.variance === null ? null : m('p', `样本方差 ${rating.variance.toFixed(2)}`),
-      ]),
+  function ratingStats(rating) {
+    if (!rating.count) return null;
+    return m('.ExtWiki-ratingStats', [
+      m('span', ['中位数', m('b', medianScore(rating))]),
+      rating.variance == null ? null : m('span', ['样本方差', m('b', rating.variance.toFixed(2))]),
     ]);
   }
 
+  const compactCount = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumSignificantDigits: 3 });
+
+  function voteShare(count, total) {
+    const percent = count / total * 100;
+    if (count && percent < .1) return '<0.1%';
+    if (count < total && percent > 99.9) return '>99.9%';
+    return percent.toFixed(1) + '%';
+  }
+
+  function ratingDistribution(rating, selected, choose) {
+    const peak = Math.max(...rating.distribution);
+    return m('.ExtWiki-ratingHistogram', {
+      role: 'group', 'aria-label': '各分数的评分人数', className: peak >= 1000 ? 'is-dense' : '',
+    },
+      rating.distribution.map((count, index) => {
+        const value = index + 1;
+        const description = `${value} 分 · ${scoreLabels[index]}`;
+        const detail = peak ? `${count.toLocaleString()} 人 · ${voteShare(count, rating.count)}` : null;
+        return m(choose ? 'label.ExtWiki-ratingChoice' : 'span.ExtWiki-ratingChoice', {
+          key: value, role: choose ? undefined : 'img', tabindex: choose ? undefined : 0,
+          'aria-label': choose ? undefined : `${value} 分 · ${detail}`,
+        }, [
+          choose ? m('input[type=radio]', {
+            name: 'score', value, checked: selected === value,
+            'aria-label': detail ? description + '，' + detail : description,
+            onchange: () => choose(value),
+          }) : null,
+          peak ? m('span.ExtWiki-ratingBar', { 'aria-hidden': 'true' }, count ? [
+            m('span.ExtWiki-ratingCount', count < 10000 ? count : compactCount.format(count)),
+            m('span.ExtWiki-ratingFill', { style: { height: `${count / peak * 100}%` } }),
+          ] : null) : null,
+          m('span.ExtWiki-ratingNumber', value),
+          detail ? m('span.ExtWiki-ratingDetail', { 'aria-hidden': 'true' }, `${value} 分 · ${detail}`) : null,
+        ]);
+      }));
+  }
+
   function ratingView(rating, state, choose, update, preview) {
-    if (rating === null) return m('p', '暂时无法读取评分');
+    if (!rating) return m('p', '暂时无法读取评分');
     const score = state.score;
-    const selection = score === null ? '选择分数' : `${score === rating.own ? '已评 ' : ''}${score} 分 · ${scoreLabels[score - 1]}`;
+    const saved = score !== null && score === rating.myScore;
+    const selection = score === null ? '选择分数' : [
+      `${saved ? '已评 ' : ''}${score} 分`, m('span.ExtWiki-ratingLabel', ' · ' + scoreLabels[score - 1]),
+    ];
     const { overview, form } = window.ExtRating;
     return [
-      overview(rating, 10, 1, rating.count ? ratingDistribution(rating) : null),
+      overview(rating, 10, 1, ratingStats(rating)),
       !preview && rating.canRate ? form({
         className: 'ExtWiki-ratingForm', legend: '我的条目评分', status: selection, busy: state.busy,
-        canSave: score !== null && score !== rating.own, canWithdraw: rating.own !== null,
-        save: () => update(score), withdraw: () => update(null), error: state.error ? '评分保存失败' : '',
-        fields: m('.ExtWiki-ratingChoices', scoreLabels.map((label, index) => {
-          const value = index + 1;
-          const description = `${value} 分 · ${label}`;
-
-          return m('label.ExtWiki-ratingChoice', { key: value, title: description }, [
-            m('input[type=radio]', {
-              name: 'score', value, checked: score === value, 'aria-label': description,
-              onchange: () => choose(value),
-            }),
-            m('span', value),
-          ]);
-        })),
-      }) : null,
+        canSave: score !== null && !saved, canWithdraw: saved,
+        save: saved ? null : () => update(score), withdraw: () => update(null),
+        fields: ratingDistribution(rating, score, choose),
+      }) : rating.count ? ratingDistribution(rating) : null,
     ];
   }
 
@@ -241,9 +296,7 @@
       });
       return `${contentPath}?blocks=${encodeURIComponent(JSON.stringify(list))}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
     };
-    const ratingShape = score => score ? { own: score.myScore, average: score.average, histogram: score.distribution,
-      count: score.count, variance: score.variance, canRate: score.canRate } : null;
-    const vote = { score: null, busy: false, error: false };
+    const vote = { score: null, busy: false };
     const loadingMore = new Set();
     const listErrors = new Set();
     const blockErrors = new Set();
@@ -272,7 +325,8 @@
         } else if (block === 'tags') {
           content = tagsView(data[block].data.items);
         } else if (block === 'ratings') {
-          content = ratingView(ratingShape(data[block].data), vote, chooseRating, updateRating, preview);
+          const { data: stats, viewer } = data[block];
+          content = ratingView(stats && { ...stats, ...viewer }, vote, chooseRating, updateRating, preview);
         } else if (block === 'related' || block === 'backlinks') {
           const page = data[block];
           content = [
@@ -301,7 +355,7 @@
           announceError = false;
         }
         node.hidden = hidden;
-        m.render(mount, m('section.ExtWiki-panel', { 'aria-label': title ?? block }, [content, retry]));
+        m.render(mount, m('section.ExtWiki-panel', { className: block === 'ratings' ? 'ExtWiki-ratings' : '', 'aria-label': title ?? block }, [content, retry]));
       }
     };
 
@@ -326,21 +380,21 @@
 
     const chooseRating = score => {
       vote.score = score;
-      vote.error = false;
       draw();
     };
 
     const updateRating = async score => {
       if (vote.busy) return;
       vote.busy = true;
-      vote.error = false;
       draw();
       try {
-        const result = await get(`/entries/${entry}/rating`, { method: 'PUT', body: { score } });
-        data.ratings.data = result;
-        vote.score = result.myScore;
+        const result = await get(`/entries/${entry}/rating`, { method: 'PUT', body: { score }, errorHandler() {} });
+        const { myScore, canRate, ...statistics } = result;
+        data.ratings.data = statistics;
+        data.ratings.viewer = { myScore, canRate };
+        vote.score = myScore;
       } catch {
-        vote.error = true;
+        app.alerts.show({ type: 'error' }, '评分保存失败，请重试。');
       } finally {
         vote.busy = false;
         draw();
@@ -364,7 +418,7 @@
             const { components: items } = await read(root, query(batch), preview);
             if (!Array.isArray(items) || items.length !== batch.length) throw new Error('incomplete Wiki response');
             batch.forEach((block, index) => {
-              if (block === 'ratings' && data.ratings?.status !== 'ok') vote.score = items[index]?.data?.myScore ?? null;
+              if (block === 'ratings' && data.ratings?.status !== 'ok') vote.score = items[index]?.viewer?.myScore ?? null;
               data[block] = items[index];
               blockErrors.delete(block);
             });
@@ -385,9 +439,21 @@
     load();
   }
 
-  document.addEventListener('ext:render-content', ({ detail: { root, entry, isWiki, preview, wikiPreview, composer } }) => {
+  document.addEventListener('ext:render-content', ({ detail: { root, entry, postId, isWiki, isArticle, preview, wikiPreview, composer, book, anchor, reading } }) => {
+    if ((isWiki || isArticle) && !preview && postId) {
+      const post = app.store.getById('posts', postId);
+      if (post) window.ExtBibliography.render(root, post.attribute('extBibliography'), anchor, false);
+      if (post) window.ExtWikiBylines.render(root, post.attribute('extWikiBylines'), '', app.route.discussion(post.discussion(), 1));
+    }
+    if (preview && composer && (isWiki || window.ExtDocumentTypes.forComposer(composer)?.typeKey === 'article')) {
+      window.ExtWikiBylines?.previewNotes(root, composer);
+    }
+    if (preview && (isWiki || isArticle || (composer && window.ExtDocumentTypes.forComposer(composer)?.typeKey === 'article'))) {
+      book ??= composer && window.ExtBibliography.get(composer);
+      window.ExtBibliography.render(root, book, anchor, true);
+    }
     const collection = window.ExtWikiCollection;
-    collection?.render(root, { entry, isWiki, preview });
+    let collectionAnchor;
     const refs = [];
     for (const node of root.querySelectorAll('.ExtWiki-reference, .ExtWiki-reference-card')) {
       const id = node.dataset.entry;
@@ -398,7 +464,7 @@
       if (prior?.id === id && prior.card === card && prior.viewer === viewer()
         && (mounted || (!prior.mount && prior.label === label))) continue;
       if (mounted) node.textContent = label;
-      const state = { node, id, card, label, viewer: viewer() };
+      const state = { node, id, card, label, fragment: node.dataset.anchor ? '#' + node.dataset.anchor : '', viewer: viewer() };
       references.set(node, state);
       refs.push(state);
     }
@@ -408,8 +474,20 @@
     const draftNodes = [];
     for (const node of root.querySelectorAll('.ExtWiki-component')) {
       const block = node.dataset.component;
-      if (isWiki && block === 'collection' && collection) continue;
-      const isDraft = preview && isWiki && ['infobox', 'cover', 'tags'].includes(block.split('|')[0]);
+      const key = block.split('|', 1)[0];
+      if (isWiki && key === 'collection' && collection) {
+        if (node.closest('pre, code')) continue;
+        const match = /^collection(?:\|mode=(watch|play))?$/.exec(block);
+        if (!match) continue;
+        if (collectionAnchor) {
+          if (preview && collectionAnchor.kind !== (match[1] ?? null)) {
+            node.hidden = false;
+            node.textContent = '收藏模式重复，请只保留一种。';
+          } else node.hidden = true;
+        } else collectionAnchor = { node, kind: match[1] ?? null };
+        continue;
+      }
+      const isDraft = preview && isWiki && ['infobox', 'cover', 'tags', 'related'].includes(key);
       const existing = components.get(node);
       if (existing?.parentNode === node) {
         if (isDraft) draftNodes.push({ node, mount: existing, block });
@@ -424,9 +502,30 @@
       node.replaceChildren(mount);
       (isDraft ? draftNodes : nodes).push({ node, mount, block });
     }
-    if (draftNodes.length) {
+    if (reading && collectionAnchor) {
+      collectionAnchor.node.hidden = true;
+    } else collection?.render(root, { entry, preview, anchor: collectionAnchor });
+    const sample = preview && composer?.extTemplateType && window.ExtWikiBangumiSample(composer);
+    if (reading) {
+      for (const { mount, block } of draftNodes) {
+        const body = reading.fields ? draftBlock(block, reading.fields) : m('p.ExtWiki-note', '此版资料暂不可用');
+        m.render(mount, m('section.ExtWiki-panel', { 'aria-label': titles[block.split('|')[0]] }, body));
+      }
+      for (const { node } of nodes) {
+        const label = document.createElement('small');
+        label.className = 'ExtWiki-note';
+        label.textContent = '当前统计';
+        node.prepend(label);
+      }
+    } else if (draftNodes.length || (preview && isWiki && (book?.fieldCitations?.length || sample))) {
       const source = wikiPreview ?? { content: composer?.fields.content(), entryId: entry };
-      renderDraft(root, draftNodes, source);
+      const request = book?.fieldCitations?.length ? { ...source, fieldCitations: book.fieldCitations } : source;
+      renderDraft(root, draftNodes, request, composer, book, sample);
+    } else if (preview && drafts.has(root)) {
+      const previous = drafts.get(root);
+      previous.request.abort();
+      clearTimeout(previous.timer);
+      drafts.delete(root);
     }
     if (!nodes.length) return;
     if (!entry) {

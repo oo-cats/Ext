@@ -22,6 +22,9 @@ final readonly class AudioController implements RequestHandlerInterface
         $id = $request->getAttribute('routeParameters')['id'] ?? null;
         if ($id === null) {
             $actor->assertRegistered();
+            if (!$actor->hasPermission('local-ext.attachments.upload'.Kind::Audio->name)) {
+                throw new \Flarum\User\Exception\PermissionDeniedException();
+            }
             $folder = FolderTree::id($request->getQueryParams()['folderId'] ?? FolderTree::ROOT);
             $file = $this->audio->upload($request->getUploadedFiles()['audio'] ?? null, (int) $actor->id, $folder);
 

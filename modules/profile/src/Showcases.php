@@ -14,7 +14,6 @@ use Local\Ext\Music\Playlist;
 use Local\Ext\Tasks\Achievements;
 use Local\Ext\Wiki\Collection;
 use Local\Ext\Wiki\WikiApi;
-use Local\Ext\Wiki\WikiTags;
 
 final readonly class Showcases
 {
@@ -33,7 +32,7 @@ final readonly class Showcases
         $rows = match ($type) {
             'recent' => $this->posts($actor, null, null, $scope, $limit, $search, $offset),
             'wiki' => $this->wiki->showcaseCards($actor, null, $search, limit: $limit, offset: $offset),
-            Templates::ANIME_GRID => $this->wiki->showcaseCards($actor, null, $search, WikiTags::ANIME_SLUG, $limit, $offset),
+            Templates::ANIME_GRID => $this->wiki->showcaseCards($actor, null, $search, true, $limit, $offset),
             'achievements' => $this->achievements->showcaseCards($actor, (int) $actor->id, null, $limit, $search, $offset),
             'music' => $this->music->showcaseCards($actor, null, $search, $limit, $offset),
             'canvas' => $this->canvas->archives($actor, null, $search, $limit, $offset),
@@ -143,7 +142,7 @@ final readonly class Showcases
                 $card['items'] = [];
                 foreach ($card['config']['slots'] as $index => $slot) {
                     $item = $selected['wiki'][$slot['id'] ?? ''] ?? null;
-                    if (($item['categorySlug'] ?? null) === WikiTags::ANIME_SLUG) {
+                    if ($item['animeGrid'] ?? false) {
                         $card['items'][] = ['id' => $item['id'], 'title' => $item['title'], 'image' => $item['image'], 'slot' => $index];
                     }
                 }
@@ -153,7 +152,7 @@ final readonly class Showcases
                 $card['items'] = [];
                 foreach ($collectionIds[$scope] as $id) {
                     $item = $selected['wiki'][$id] ?? null;
-                    if ($item === null || ($scope !== Collection::FAVORITES && $item['categorySlug'] === WikiTags::CHARACTER_SLUG)) {
+                    if ($item === null) {
                         continue;
                     }
                     $card['items'][] = ['id' => $item['id'], 'title' => $item['title'], 'image' => $item['image'], 'meta' => $item['meta']];

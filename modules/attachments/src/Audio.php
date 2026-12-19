@@ -24,7 +24,7 @@ final readonly class Audio
 
     public function ownedBy(int $owner): Builder
     {
-        return $this->files->owned($owner, Kind::Audio)->whereNull('trashed_at')->select('id');
+        return $this->files->owned($owner, Kind::Audio)->whereNull('trashed_at')->whereNull('restricted_at')->select('id');
     }
 
     public function reusable(int $owner, array $shared): Builder

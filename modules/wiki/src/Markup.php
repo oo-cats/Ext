@@ -18,6 +18,7 @@ final class Markup
     public const MAX_ENTRY_ID = 4294967295;
     public const INLINE_LINK = 'EXTWIKILINK';
     public const BLOCK_LINK = 'EXTWIKICARD';
+    public const COMPONENTS = '//EXTWIKICOMPONENT[not(@literal or ancestor::CODE or ancestor::CODEBLOCK)]/@component';
 
     private static ?string $creatingSource = null;
 
@@ -28,20 +29,33 @@ final class Markup
         $config->tags['EXTWIKIMETA']->filterChain->append([self::class, 'serverMetadata'])
             ->resetParameters()
             ->setJS('function() { return false; }');
-        $reference = '\[\[wiki:(?<entry>[1-9][0-9]{0,9})\|(?<label>[^\[\]|\r\n]{1,160})';
+        $key = \Local\Ext\Posts\Documents\DocumentLinks::ANCHOR;
+        $cite = $config->Preg->replace(
+            '~\[\[cite:(?<keys>'.$key.'(?:,'.$key.'){0,15})(?:\|(?<locator>[^\[\]|\r\n]{1,160}))?\]\]~u',
+            '<span class="ExtCite" data-keys="{@keys}" data-locator="{@locator}"><xsl:value-of select="."/></span>',
+            'EXTCITE'
+        );
+        $cite->attributes['locator']->required = false;
+        $config->Preg->replace('~^ {0,3}\{\{bibliography\}\}[ \t]*$~m',
+            '<div class="ExtBibliography"><xsl:value-of select="."/></div>', 'EXTBIBLIOGRAPHY')->rules->breakParagraph();
+
+        $reference = '\[\[wiki:(?<entry>[1-9][0-9]{0,9})(?:#(?<anchor>[a-zA-Z][a-zA-Z0-9_-]{0,79}))?';
+        $label = '\|(?<label>[^\[\]|\r\n]{1,160})';
         $inline = $config->Preg->replace(
-            '~'.$reference.'\]\]~u',
+            '~'.$reference.'(?:(?!\|card\]\])'.$label.')?\]\]~u',
             '<xsl:choose><xsl:when test="@variant = &quot;avatar&quot;"><xsl:value-of select="."/></xsl:when>'
-            .'<xsl:otherwise><span class="ExtWiki-reference" data-entry="{@entry}"><xsl:value-of select="@label"/></span></xsl:otherwise></xsl:choose>',
+            .'<xsl:otherwise><span class="ExtWiki-reference" data-entry="{@entry}" data-anchor="{@anchor}"><xsl:value-of select="@label"/></span></xsl:otherwise></xsl:choose>',
             self::INLINE_LINK
         );
         $inline->attributes->add('variant')->required = false;
         $card = $config->Preg->replace(
-            '~^[ ]{0,3}'.$reference.'\|card\]\][ \t]*$~mu',
-            '<div class="ExtWiki-reference-card" data-entry="{@entry}"><xsl:value-of select="@label"/></div>',
+            '~^[ ]{0,3}'.$reference.'(?:'.$label.')?\|card\]\][ \t]*$~mu',
+            '<div class="ExtWiki-reference-card" data-entry="{@entry}" data-anchor="{@anchor}"><xsl:value-of select="@label"/></div>',
             self::BLOCK_LINK
         );
         foreach ([$inline, $card] as $link) {
+            $link->attributes['anchor']->required = false;
+            $link->attributes['label']->required = false;
             $link->attributes['entry']->filterChain->append([self::class, 'entryId'])
                 ->setJS('function (value) { return Number(value) <= '.self::MAX_ENTRY_ID.' ? value : false; }');
         }
@@ -57,7 +71,7 @@ final class Markup
                         || (next < text.length && text[next] !== '\n')) tag.invalidate();
                 }
                 JS);
-        $choices = implode('|', array_map(static fn (string $name) => preg_quote($name, '~'), WikiPost::BODY_COMPONENTS));
+        $choices = implode('|', array_map(static fn (string $key) => preg_quote($key, '~'), Registry::componentMarkers(Registry::COMMON_COMPONENTS)));
         $config->Preg->replace(
             '~^[ \t]{0,3}\{\{(?!music\.tracklist\}\})(?<component>'.$choices.'|[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+(?:\|[a-zA-Z][a-zA-Z0-9_-]*=[a-zA-Z0-9_.:-]+){0,8})\}\}[ \t]*$~m',
             '<xsl:choose><xsl:when test="@literal"><xsl:apply-templates/></xsl:when>'
@@ -124,8 +138,7 @@ final class Markup
         if ($context instanceof Post && str_contains($xml, '<EXTWIKICOMPONENT')) {
             $wiki = WikiPost::isWikiPost($context);
             return Utils::replaceAttributes($xml, 'EXTWIKICOMPONENT', static function (array $attributes) use ($wiki): array {
-                $marker = $attributes['component'] ?? '';
-                if (!$wiki || (!str_contains($marker, '.') && !in_array($marker, WikiPost::BODY_COMPONENTS, true))) {
+                if (!$wiki) {
                     $attributes['literal'] = '1';
                 }
 

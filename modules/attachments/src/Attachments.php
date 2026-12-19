@@ -32,7 +32,7 @@ final readonly class Attachments
 
     public function reusable(int $owner, Kind $kind, array $shared): Builder
     {
-        return $this->db->table('ext_attachments')->where('kind', $kind->value)->whereNull('trashed_at')
+        return $this->db->table('ext_attachments')->where('kind', $kind->value)->whereNull('trashed_at')->whereNull('restricted_at')
             ->where(static fn (Builder $query) => $query->where('user_id', $owner)->orWhereIn('id', $shared));
     }
 
@@ -44,7 +44,7 @@ final readonly class Attachments
 
         return $this->owned($owner, Kind::Image)
             ->leftJoin('ext_attachment_entries as entry', 'entry.attachment_id', '=', 'ext_attachments.id')
-            ->whereIn('ext_attachments.id', $ids)->whereNull('ext_attachments.trashed_at')
+            ->whereIn('ext_attachments.id', $ids)->whereNull('ext_attachments.trashed_at')->whereNull('ext_attachments.restricted_at')
             ->get(['ext_attachments.id', 'ext_attachments.filename', 'entry.name'])
             ->mapWithKeys(static fn ($row) => [$row->id => $row->name ?? $row->filename ?? '图片'])->all();
     }
@@ -94,10 +94,20 @@ final readonly class Attachments
                 if ((int) $blob->bytes !== $bytes) {
                     throw new RuntimeException('Attachment original size differs for the same digest.');
                 }
+                if ($kind === Kind::Image && (int) $blob->image_validation < RasterImage::VALIDATION_VERSION) {
+                    $stream->rewind();
+                    if (!RasterImage::readable($stream->read($bytes + 1))) {
+                        throw new ValidationException(['image' => ($filename ?? '图片').' 无法解码或超过 800 万像素。']);
+                    }
+                    $this->blobs->query()->where('id', $blob->id)->update(['image_validation' => RasterImage::VALIDATION_VERSION]);
+                }
                 $usage = $this->quota->lock($owner);
                 $this->tree->assertFolder($owner, $folder);
                 $previous = $this->owned($owner, $kind)->where('blob_id', $blob->id)
                     ->orderByRaw('CASE WHEN trashed_at IS NULL THEN 0 ELSE 1 END')->orderBy('id')->lockForUpdate()->first();
+                if ($previous?->restricted_at !== null) {
+                    throw new ValidationException([$kind->value => '此附件已被暂停使用。']);
+                }
                 if ($previous === null) {
                     $this->quota->check($usage, $kind, $bytes);
                 }
@@ -138,7 +148,7 @@ final readonly class Attachments
     {
         $file = $this->db->table('ext_attachments as attachment')
             ->join('ext_file_blobs as blob', 'blob.id', '=', 'attachment.blob_id')
-            ->where(['attachment.id' => $id, 'attachment.kind' => $kind->value])->whereNull('attachment.trashed_at')
+            ->where(['attachment.id' => $id, 'attachment.kind' => $kind->value])->whereNull('attachment.trashed_at')->whereNull('attachment.restricted_at')
             ->first(['attachment.user_id', 'attachment.filename', 'attachment.mime', 'attachment.bytes', 'blob.storage_key']);
         $owner = $file !== null && !$actor->isGuest() && (int) $file->user_id === (int) $actor->id;
         if ($file === null || (!$owner && !$this->references->allowed($actor, $id))) {
@@ -170,7 +180,7 @@ final readonly class Attachments
             'ext_attachment_refs.attachment_id' => $id])
             ->join('ext_attachments as attachment', 'attachment.id', '=', 'ext_attachment_refs.attachment_id')
             ->join('ext_file_blobs as blob', 'blob.id', '=', 'attachment.blob_id')
-            ->whereNull('attachment.trashed_at')->first(['attachment.mime', 'blob.sha256', 'blob.storage_key']);
+            ->whereNull('attachment.trashed_at')->whereNull('attachment.restricted_at')->first(['attachment.mime', 'attachment.filename', 'blob.sha256', 'blob.storage_key']);
         if ($file === null || !is_resource($stream = $this->blobs->open($file->storage_key))) {
             throw (new ModelNotFoundException())->setModel('attachment', [$id]);
         }

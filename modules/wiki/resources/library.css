@@ -1,0 +1,53 @@
+.ExtLibrary-search {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 3.4fr);
+  gap: 8px;
+  padding-block: 16px;
+  border-bottom: 1px solid var(--control-bg);
+}
+.ExtLibrary-query, .ExtLibrary-controls, .ExtLibrary-updates, .ExtLibrary-progress, .ExtLibrary-rating, .ExtLibrary-episode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ExtLibrary-search .Button, .ExtLibrary-row .Button, .ExtLibrary .FormControl { min-height: var(--saved-control); }
+.ExtLibrary .FormControl { min-width: 0; max-width: 100%; padding-inline: 9px; }
+.ExtLibrary-query input { flex: 1 1 0; }
+.ExtLibrary-query .Button { flex: none; }
+.ExtLibrary-row { grid-template-columns: minmax(0, 1fr) auto 46%; }
+.ExtLibrary-updates { gap: 0; }
+.ExtLibrary-updates .Button { padding-inline: 8px; }
+.ExtLibrary-updates a.Button { color: var(--ext-accent, var(--link-color)); font-weight: 600; }
+.ExtLibrary-updates .ExtLibrary-read { color: var(--muted-color); }
+.ExtLibrary-read i { margin-inline-end: 5px; }
+.ExtLibrary-controls { grid-column: 3; justify-content: end; flex-wrap: wrap; }
+.ExtLibrary-progress { flex-wrap: wrap; }
+.ExtLibrary-controls select.FormControl { width: auto; }
+.ExtLibrary-controls .Button { padding-inline: 10px; }
+.ExtLibrary-controls .Button--icon { min-width: var(--saved-control); }
+.ExtLibrary-episode { margin: 0; gap: 5px; font-size: 13px; font-weight: 400; flex-wrap: nowrap; }
+.ExtLibrary-episode input.FormControl { width: 4rem; padding-inline: 4px; text-align: center; }
+.ExtLibrary [aria-pressed=true] .fa-heart { color: var(--ext-accent, #ca4f7e); }
+@container saved (max-width: 55rem) {
+  .ExtLibrary-search { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ExtLibrary-query, .ExtLibrary-controls { grid-column-start: 1; grid-column-end: -1; }
+  .ExtLibrary-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .ExtLibrary-controls { justify-content: start; }
+}
+@container saved (max-width: 40rem) {
+  .ExtLibrary-search { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-block: 12px; }
+  .ExtLibrary-controls { gap: 6px; }
+}
+@container saved (max-width: 30rem) {
+  .ExtLibrary-title { display: contents; }
+  .ExtLibrary-title > a { grid-row: 1; grid-column: 1; }
+  .ExtLibrary-title small { grid-row: 2; grid-column-start: 1; grid-column-end: -1; margin: 0; }
+  .ExtLibrary-updates { grid-row: 1; grid-column: 2; }
+  .ExtLibrary-updates .Button { padding-inline: 4px; }
+  .ExtLibrary-read { min-width: 44px; }
+  .ExtLibrary-read span { display: none; }
+  .ExtLibrary-read i { margin: 0; }
+  .ExtSaved-list .ExtLibrary-row { gap: 4px 8px; }
+  .ExtLibrary-controls { margin-top: 6px; }
+}

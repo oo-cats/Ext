@@ -25,6 +25,8 @@ return [
     (new Extend\Frontend('forum'))->js(__DIR__.'/js/forum.js')->css(__DIR__.'/resources/forum.css')->css(__DIR__.'/resources/post-card.css'),
     (new Extend\Frontend('admin'))->js(__DIR__.'/js/admin.js')->css(__DIR__.'/resources/admin.css')->css(__DIR__.'/resources/post-card.css'),
     (new Extend\Notification())->type(AwardNotification::class, ['alert']),
+    (new Extend\Notification())->type(\Local\Ext\Bounties\DeadlineNotice::class, ['alert']),
+    (new Extend\Frontend('forum'))->js(__DIR__.'/js/inbox.js'),
     (new Extend\Console())->command(WorkCommand::class)
         ->schedule(WorkCommand::class, static fn (ScheduledEvent $event) => $event->everyMinute()->withoutOverlapping()),
     (new Extend\ApiResource(DiscussionResource::class))->fields(static fn () => [
@@ -33,7 +35,7 @@ return [
     ])->endpoint(['index', 'show', 'create', 'update'], DiscussionResourceBounty::class)
         ->endpoint(['delete', 'update'], DiscussionModeration::class),
     (new Extend\Routes('api'))
-        ->get('/ext/bounties/{action:options}', 'ext.bounties.options', BountyApi::class)
+        ->get('/ext/bounties/{action:options|inbox}', 'ext.bounties.options', BountyApi::class)
         ->get('/ext/bounties/{action:publish-requests}/{requestId:[a-fA-F0-9-]{36}}', 'ext.bounties.receipt', BountyApi::class)
         ->get('/ext/bounties/{id:[0-9]+}', 'ext.bounties.show', BountyApi::class)
         ->post('/ext/bounties/{id:[0-9]+}/{action:award}', 'ext.bounties.award', BountyApi::class)

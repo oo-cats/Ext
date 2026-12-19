@@ -7,6 +7,7 @@ use Flarum\Api\Resource\ForumResource;
 use Flarum\Api\Schema;
 use Flarum\User\Event\Deleted;
 use Local\Ext\Attachments\AttachmentScope;
+use Local\Ext\Common\OwnerRevisionApi;
 use Local\Ext\Profile\ProfileAccess;
 use Local\Ext\Profile\ProfileApi;
 use Local\Ext\Profile\Profiles;
@@ -21,6 +22,8 @@ $showcaseTemplatePath = '/ext/showcase-templates/{key:[a-z][a-z0-9_.-]{0,95}}/{v
 $profileTab = '{tabId:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}}';
 
 return [
+    (new \Local\Ext\Common\Extend\Revisions())->type('profile', '个人资料', static fn ($q, $actor) => $q->where('subject', (string) $actor->id), \Local\Ext\Profile\Profiles::class)
+        ->type('showcase.template', '展柜模板', editor: \Local\Ext\Profile\ShowcaseTemplates::class),
     (new Extend\Frontend('common'))->jsDirectory(__DIR__.'/js/preview-dist'),
     (new Extend\Frontend('forum'))->js(__DIR__.'/js/showcase-storage.js'),
     (new Extend\Frontend('forum'))->js(__DIR__.'/js/template-preview.js'),
@@ -56,6 +59,9 @@ return [
         ->get('/ext/profiles/{id:[1-9][0-9]{0,9}}', 'ext.profiles.show', ProfileApi::class)
         ->get('/ext/profiles/{id:[1-9][0-9]{0,9}}/{appearance:appearance}', 'ext.profiles.appearance', ProfileApi::class)
         ->get('/ext/profiles/{id:[1-9][0-9]{0,9}}/tabs/'.$profileTab, 'ext.profiles.tab', ProfileApi::class)
+        ->get('/ext/profiles/me/history', 'ext.profiles.history', OwnerRevisionApi::class)
+        ->get('/ext/profiles/me/history/{revisionId:[0-9]+}', 'ext.profiles.history.show', OwnerRevisionApi::class)
+        ->post('/ext/profiles/me/history/{revisionId:[0-9]+}/restore', 'ext.profiles.history.restore', OwnerRevisionApi::class)
         ->get('/ext/profiles/me/showcase-options/{type:recent|wiki|anime-grid|achievements|music|canvas|ownPosts}', 'ext.profiles.showcase-options', ProfileApi::class)
         ->get('/ext/profiles/me/showcase-storage/{cardId:[0-9a-f-]{36}}', 'ext.profiles.showcase-storage.show', ShowcaseStorageApi::class)
         ->patch('/ext/profiles/me/showcase-storage/{cardId:[0-9a-f-]{36}}', 'ext.profiles.showcase-storage.update', ShowcaseStorageApi::class)

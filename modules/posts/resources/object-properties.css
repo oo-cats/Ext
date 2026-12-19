@@ -1,0 +1,63 @@
+.ExtObject-form {
+  display: grid;
+  gap: 1rem;
+  overflow-wrap: anywhere;
+}
+.ExtObject-form label {
+  display: grid;
+  gap: .3rem;
+  min-width: 0;
+  margin: 0;
+}
+.ExtObject-grid {
+  display: grid;
+  gap: .8rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ExtObject-size, .ExtObject-replace, .ExtObject-actions {
+  display: flex;
+  align-items: end;
+  gap: .4rem;
+}
+.ExtObject-size label, .ExtObject-replace label { flex: 1; }
+.ExtObject-size select.FormControl { width: auto; }
+.ExtObject-size span { line-height: 36px; color: var(--muted-color); }
+.ExtObject-form .ExtObject-demo {
+  display: flow-root;
+  padding: .7rem;
+  background: var(--control-bg);
+  border-radius: var(--border-radius);
+  max-height: 12rem;
+  overflow: auto;
+  color: var(--control-color);
+  margin: 0;
+}
+.ExtObject-form small { color: var(--muted-color); }
+.ExtObject-form .ExtObject-placeholder {
+  max-width: 100%;
+  width: var(--ext-post-image-width, auto);
+  height: var(--ext-post-image-height, auto);
+  overflow: hidden;
+  padding: 10px;
+  margin-bottom: 8px;
+  border: 1px dashed var(--muted-color);
+  border-radius: var(--border-radius);
+  background: var(--body-bg);
+  color: var(--link-color);
+  font-size: 12px;
+  cursor: pointer;
+  i { display: block; font-size: 20px; margin-bottom: 4px; }
+}
+@media (min-width: 601px) {
+  .ExtObject-demo .ExtObject-placeholder[data-image-float=left] { float: left; margin: 0 12px 6px 0; max-width: 50%; }
+  .ExtObject-demo .ExtObject-placeholder[data-image-float=right] { float: right; margin: 0 0 6px 12px; max-width: 50%; }
+}
+.ExtObject-locations { display: grid; max-height: 35vh; overflow-y: auto; }
+.ExtObject-locations .Button { text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.ExtObject-diff { display: block; font-family: monospace; color: var(--text-color); }
+.ExtObject-diff ins { text-decoration: none; font-weight: 600; }
+.ExtObject-actions > :first-child { margin-inline-end: auto; }
+@media (max-width: 420px) {
+  .ExtObject-grid { grid-template-columns: minmax(0, 1fr); }
+  .ExtObject-actions { flex-wrap: wrap; }
+}

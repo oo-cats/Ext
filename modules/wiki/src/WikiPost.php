@@ -12,9 +12,25 @@ use Illuminate\Database\Eloquent\Builder;
 
 final class WikiPost
 {
-    public const BODY_COMPONENTS = [
-        'infobox', 'infobox|image=on', 'infobox|image=off', 'cover', 'tags', 'related', 'ratings', 'backlinks', 'collection',
-    ];
+    public const COLLABORATIVE_TYPES = [WikiDocument::TYPE, ArticleDocument::TYPE];
+
+    /** Shared editing surface only. Encyclopaedia, ratings and collection queries stay Wiki-specific. */
+    public static function collaborativeDiscussions(User $actor): Builder
+    {
+        return Discussion::query()->whereIn('discussions.ext_document_type', self::COLLABORATIVE_TYPES)
+            ->whereVisibleTo($actor)->whereNull('discussions.hidden_at')
+            ->whereIn('first_post_id', self::publishedPosts($actor)->select('posts.id'));
+    }
+
+    public static function isCollaborative(?Discussion $discussion): bool
+    {
+        return in_array($discussion?->ext_document_type, self::COLLABORATIVE_TYPES, true);
+    }
+
+    public static function isCollaborativePost(Post $post): bool
+    {
+        return $post instanceof CommentPost && $post->number === 1 && self::isCollaborative($post->discussion);
+    }
 
     public static function browsableDiscussions(User $actor): Builder
     {

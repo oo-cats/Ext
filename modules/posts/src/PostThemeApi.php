@@ -17,7 +17,7 @@ final class PostThemeApi extends Api
     {
         self::authorize($actor);
         $actor->assertCan('viewForum');
-        Input::fields($query, $route['resource'] === 'theme-options' ? ['version'] : []);
+        Input::fields($query, $route['resource'] === 'theme-options' ? ['version', 'q', 'limit', 'cursor'] : []);
         $userId = (int) $actor->id;
         if ($method === 'PUT') {
             Input::fields($body, ['styleVersionId'], ['styleVersionId']);
@@ -27,9 +27,9 @@ final class PostThemeApi extends Api
         }
 
         if ($route['resource'] === 'theme-options') {
-            $version = isset($query['version']) ? Input::id($query['version'], 'version') : null;
+            [$items, $meta] = $this->choices->options($actor, $query);
 
-            return $this->response($this->choices->options($actor, $version), meta: ['current' => $this->choices->read($userId)]);
+            return $this->response($items, meta: $meta);
         }
 
         return $this->response($this->choices->read($userId));

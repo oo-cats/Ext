@@ -82,14 +82,14 @@ final class References
         return $this->db->table('ext_attachment_refs as ref')
             ->join('ext_attachments as file', 'file.id', '=', 'ref.attachment_id')
             ->where('ref.scope', $scope)->where('ref.kind', Kind::Image->value)
-            ->where('file.kind', Kind::Image->value)->whereNull('file.trashed_at')
+            ->where('file.kind', Kind::Image->value)->whereNull('file.trashed_at')->whereNull('file.restricted_at')
             ->whereIn('ref.post_id', $visible)->pluck('file.id', 'ref.post_id')->all();
     }
 
     public function canUseImage(string $id, int $actorId, ?string $retainedId): bool
     {
         return $this->db->table('ext_attachments')->where('id', $id)
-            ->where('kind', Kind::Image->value)->whereNull('trashed_at')
+            ->where('kind', Kind::Image->value)->whereNull('trashed_at')->whereNull('restricted_at')
             ->when($id !== $retainedId, static fn (Builder $query) => $query->where('user_id', $actorId))
             ->exists();
     }
@@ -98,7 +98,7 @@ final class References
     public function canUseImages(array $ids, int $actorId): bool
     {
         return $ids === [] || $this->db->table('ext_attachments')->whereIn('id', $ids)
-            ->where('kind', Kind::Image->value)->whereNull('trashed_at')->where('user_id', $actorId)->count() === count($ids);
+            ->where('kind', Kind::Image->value)->whereNull('trashed_at')->whereNull('restricted_at')->where('user_id', $actorId)->count() === count($ids);
     }
 
     /**
@@ -129,9 +129,9 @@ final class References
             if ($owner !== null) {
                 $files->where(static fn (Builder $query) => $query->where('user_id', $owner)->orWhereIn('id', $shared));
             }
-            $rows = $files->orderBy('id')->lockForUpdate()->get(['id', 'trashed_at']);
-            if ((!$ignoreUnowned && $rows->count() !== count($added)) || $rows->contains(static fn ($file) => $file->trashed_at !== null)) {
-                throw new ValidationException(['content' => '请选择有权使用且已从回收站恢复的附件。']);
+            $rows = $files->orderBy('id')->lockForUpdate()->get(['id', 'trashed_at', 'restricted_at']);
+            if ((!$ignoreUnowned && $rows->count() !== count($added)) || $rows->contains(static fn ($file) => $file->trashed_at !== null || $file->restricted_at !== null)) {
+                throw new ValidationException(['content' => '请选择可用且有权引用的附件。']);
             }
             $this->db->table('ext_attachment_refs')->insert($rows->map(static fn ($file) => [
                 'scope' => $scope, 'subject_id' => $subject, 'kind' => $kind->value,

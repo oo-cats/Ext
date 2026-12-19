@@ -12,6 +12,7 @@ use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Local\Ext\Attachments\Audio;
 use Local\Ext\Attachments\PostAccess;
 
@@ -125,22 +126,38 @@ final readonly class Playlist
         $this->audio->syncPost($post, array_values(array_unique([...$ids, ...$direct])));
     }
 
-    public function read(User $actor, string $id): array
+    private function visibleTrackRows(User $actor, array $ids): QueryBuilder
     {
-        $visible = self::visibleDiscussions($actor)->whereKey($id)
+        $visible = self::visibleDiscussions($actor)->whereIntegerInRaw('discussions.id', $ids)
             ->select(['discussions.id', 'discussions.title', 'discussions.ext_music_playlist_revision'])->toBase();
-        $rows = $this->db->table('ext_music_discussion_tracks as item')
+        return $this->db->table('ext_music_discussion_tracks as item')
             ->joinSub($visible, 'playlist', 'playlist.id', '=', 'item.discussion_id')
             ->join('ext_music_tracks as track', 'track.id', '=', 'item.track_id')
-            ->orderBy('item.position')
-            ->get(['playlist.title', 'playlist.ext_music_playlist_revision', 'track.id', 'track.title as track_title', 'track.artist']);
+            ->orderBy('item.discussion_id')->orderBy('item.position');
+    }
+
+    public function trackLabels(User $actor, array $ids): array
+    {
+        $labels = [];
+        foreach ($this->visibleTrackRows($actor, $ids)->get(['item.discussion_id', 'track.title', 'track.artist']) as $track) {
+            $labels[$track->discussion_id][] = $track->artist === '' ? $track->title : $track->title.' — '.$track->artist;
+        }
+
+        return $labels;
+    }
+
+    public function read(User $actor, string $id): array
+    {
+        $rows = $this->visibleTrackRows($actor, [$id])
+            ->join('ext_attachments as audio', 'audio.id', '=', 'track.id')
+            ->get(['audio.restricted_at', 'audio.trashed_at', 'playlist.title', 'playlist.ext_music_playlist_revision', 'track.id', 'track.title as track_title', 'track.artist']);
         $playlist = $rows->first() ?? throw (new ModelNotFoundException())->setModel(Discussion::class, [$id]);
 
         return [
             'id' => $id, 'title' => $playlist->title, 'revision' => (int) $playlist->ext_music_playlist_revision,
             'tracks' => $rows->map(fn (object $track) => [
                 'id' => $track->id, 'title' => $track->track_title, 'artist' => $track->artist,
-                'streamUrl' => $this->audio->streamUrl($track->id),
+                'streamUrl' => $track->restricted_at === null && $track->trashed_at === null ? $this->audio->streamUrl($track->id) : null,
             ])->all(),
         ];
     }

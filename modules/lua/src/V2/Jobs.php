@@ -280,7 +280,7 @@ final readonly class Jobs
     {
         $context = $this->locked($claim, static fn (Invocation $invocation) => $invocation);
         $snapshot = Library::decode($claim->run_snapshot);
-        $published = $claim->binding === null ? null : $this->library->version($claim->script, (int) $claim->version, 2);
+        $published = $claim->binding === null ? null : $this->library->version($claim->script, (int) $claim->version);
         $apis = $published === null ? $snapshot['apis'] : Library::decode($published->apis);
         $data = $context->data;
         if (array_key_exists('user_ids', $data)) {
@@ -306,7 +306,7 @@ final readonly class Jobs
             }
 
             return $this->step($claim, $calls, $name, $apis[$name], $arguments[0], $deadline);
-        }, 4, true);
+        }, 4);
         if (!$result instanceof \stdClass || !in_array($result->status ?? null, ['continue', 'done'], true)
             || ($result->status === 'continue' && (!($result->page_state ?? null) instanceof \stdClass
                 || strlen(Runner::encode($result->page_state)) > 65536))) {

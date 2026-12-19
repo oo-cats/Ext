@@ -4,47 +4,70 @@ declare(strict_types=1);
 
 namespace Local\Ext\Canvas;
 
+use Local\Ext\Common\Input;
+use Local\Ext\Tasks\ActivityCount;
 use Local\Ext\Tasks\ConditionBatch;
+use Local\Ext\Tasks\ConditionSchedule;
 use Local\Ext\Tasks\TaskCondition;
 
-class CanvasCondition implements TaskCondition
+class CanvasCondition implements TaskCondition, ConditionSchedule
 {
-    protected const INDEX = 0;
-    protected const UNIT = '图层';
+    public const TYPE = 'canvas.artwork_count';
+    protected const LABEL = '画板作画';
 
     public function __construct(private readonly CanvasFacts $facts) {}
 
     public function definition(): array
     {
-        return ['typeKey' => CanvasFacts::NAMES[static::INDEX], 'typeVersion' => 1, 'label' => '当前画板'.static::UNIT.'数',
+        return ['typeKey' => static::TYPE, 'typeVersion' => 1, 'label' => static::LABEL, 'readableProgress' => true,
             'paramsSchema' => ['type' => 'object', 'properties' => [
-                'boardId' => ['type' => 'string', 'title' => '画板 ID', 'pattern' => '^[1-9][0-9]{0,18}$'],
-                'minimum' => ['type' => 'integer', 'title' => '最低数量', 'minimum' => 1, 'maximum' => 2147483647],
+                'boardId' => ['type' => 'string', 'title' => '画板', 'pattern' => '^[1-9][0-9]{0,18}$'],
+                'edition' => ['enum' => ['current', 'all', 'number'], 'default' => 'current'],
+                'number' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 2147483647],
+                'metric' => ['enum' => ['published', 'likes', 'likers'], 'default' => 'published'],
+                'minimum' => ActivityCount::minimum('最低数量'),
+                'minimumLikes' => ActivityCount::minimum('每件至少获赞'),
+                ...ActivityCount::timeFields(),
             ], 'required' => ['boardId', 'minimum'], 'additionalProperties' => false]];
+    }
+
+    public static function normalize(array $params): array
+    {
+        $result = ['boardId' => Input::id($params['boardId'], 'boardId'), 'metric' => $params['metric'],
+            'minimum' => $params['minimum'], 'edition' => $params['edition'], ...ActivityCount::normalizeTime($params)];
+        if ($params['edition'] === 'number') {
+            $result['number'] = Input::integer($params['number'] ?? null, 'condition/number');
+        }
+        if ($params['metric'] === 'published' && isset($params['minimumLikes'])) {
+            $result['minimumLikes'] = $params['minimumLikes'];
+        }
+        return $result;
+    }
+
+    public static function summary(string $type, array $params): string
+    {
+        $art = $type === self::TYPE;
+        $count = $params['minimum'];
+        return match ($params['metric']) {
+            'likes' => ($art ? '画作' : '弹幕').'收到至少 '.$count.' 次点赞',
+            'likers' => ($art ? '画作' : '弹幕').'获得至少 '.$count.' 人点赞',
+            default => $art ? '发布至少 '.$count.' 幅画作' : '发送至少 '.$count.' 条弹幕',
+        };
+    }
+
+    public function schedule(array $params): array
+    {
+        return ['sources' => [['canvas', $params['boardId']]], 'periodic' => false, 'historical' => false];
     }
 
     public function evaluateMany(ConditionBatch $batch): array
     {
-        $minimum = $batch->params['minimum'];
-        $results = [];
-        $groups = [];
-        foreach ($batch->subjectIds as $subject) {
-            $window = $batch->canvasWindows[$subject] ?? $batch->window;
-            $key = json_encode($window, JSON_THROW_ON_ERROR);
-            $groups[$key][] = $subject;
-        }
-        foreach ($groups as $key => $subjects) {
-            $window = json_decode($key, true, 8, JSON_THROW_ON_ERROR);
-            $rows = $this->facts->read(CanvasFacts::NAMES[static::INDEX], $batch->actor, $subjects, $batch->params['boardId'],
-                $window, $batch->asOf, $batch->formal);
-            foreach ($rows as $id => $row) {
-                $results[$id] = $row['state'] === 'unknown' ? ['state' => 'unknown', 'reasonCode' => $row['reason']] : [
-                    'state' => $row['value'] >= $minimum ? 'met' : 'unmet',
-                    'progress' => ['current' => (string) $row['value'], 'target' => (string) $minimum, 'unit' => static::UNIT],
-                    ...($batch->formal ? ['evidence' => $row['proof']] : []),
-                ];
-            }
-        }
-        return $results;
+        $art = static::TYPE === self::TYPE;
+        $unit = match ($batch->params['metric']) {
+            'likes' => '次点赞', 'likers' => '人', default => $art ? '幅' : '条',
+        };
+        return ActivityCount::evaluate($batch, $unit, fn ($subjects, $window) =>
+            $this->facts->counts($art, $batch->params, $batch->actor, $subjects,
+                ['from' => Input::iso($window['from']), 'until' => Input::iso($window['until'])], $batch->asOf, $batch->formal));
     }
 }

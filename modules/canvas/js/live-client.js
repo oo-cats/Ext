@@ -2,11 +2,13 @@
   'use strict';
 
   class CanvasLive {
-    constructor({ ticket, receive, status }) {
+    constructor({ ticket, receive, status, onDrain }) {
       this.ticket = ticket;
       this.receive = receive;
       this.status = status;
+      this.onDrain = onDrain;
       this.pending = [];
+      this.queuedPoints = 0;
       this.cursor = 0;
       this.sequence = 0;
       this.failures = 0;
@@ -23,20 +25,31 @@
         const socket = this.socket = new WebSocket(url, 'ext-canvas-v1');
         socket.onopen = () => this.send({ type: 'hello', ticket: ticket.ticket,
           resume: this.epoch ? { epoch: this.epoch, cursor: this.cursor } : undefined });
-        socket.onmessage = event => this.onmessage(JSON.parse(event.data));
+        socket.onmessage = event => {
+          if (!this.closed && this.socket === socket) this.onmessage(JSON.parse(event.data));
+        };
         socket.onerror = () => this.status('实时连接不可用');
         socket.onclose = event => {
           if (this.closed || this.socket !== socket) return;
           this.socket = null;
           this.ready = false;
           clearTimeout(this.drainTimer);
-          this.status(event.reason === 'authorization_changed' ? '席位已变更' : '实时连接中断，正在重连');
-          this.reject?.(new Error(event.reason || 'connection_lost'));
-          if (event.reason !== 'authorization_changed' && event.reason !== 'stroke_budget') this.retry();
+          const expired = ['authorization_changed', 'lease_expired'].includes(event.reason);
+          if (expired || event.reason === 'stroke_budget') {
+            this.interrupt(event.reason);
+            this.stop();
+            this.status(expired ? '席位已变更' : '笔迹已达上限，请下载当前画稿');
+            return;
+          }
+          this.status('实时连接中断，正在重连');
+          this.interrupt('connection_lost');
+          this.retry();
         };
       } catch (error) {
+        if (this.closed) return;
+        if ([401, 403, 404, 409].includes(Number(error.status))) this.stop();
+        else this.retry();
         this.status('实时连接不可用');
-        if (![401, 403, 404, 409].includes(Number(error.status))) this.retry();
       } finally {
         this.connecting = false;
       }
@@ -51,13 +64,24 @@
       if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ v: 1, ...data }));
     }
 
+    get full() {
+      // Stop at a gesture boundary. Keep every unsaved operation for replay.
+      return this.pending.length >= 8192 || this.queuedPoints >= 120000;
+    }
+
+    get drained() {
+      return this.ready && this.sent === this.sequence;
+    }
+
     op(op, fields) {
       const item = { type: 'ink.op', opSeq: ++this.sequence, op, ...fields };
       this.pending.push(item);
-      this.drain();
+      this.queuedPoints += item.points?.length ?? 0;
+      this.drain(false);
+      return item.opSeq;
     }
 
-    drain() {
+    drain(notify = true) {
       clearTimeout(this.drainTimer);
       if (!this.ready || this.socket?.readyState !== WebSocket.OPEN) return;
       const now = Date.now();
@@ -65,7 +89,10 @@
       while (this.sent < this.sequence && this.quota.count < 70 && this.socket.bufferedAmount < 65536) {
         const index = this.sent + 1 - this.pending[0]?.opSeq;
         const next = this.pending[index];
-        if (!next) break;
+        if (!next) {
+          this.socket.close(4000, 'sync_required');
+          return;
+        }
         this.send(next);
         this.sent = next.opSeq;
         ++this.quota.count;
@@ -73,10 +100,18 @@
       if (this.sent < this.sequence) {
         const delay = this.quota.count < 70 ? 30 : Math.max(1, this.quota.until - now);
         this.drainTimer = setTimeout(() => this.drain(), delay);
+      } else if (notify || this.waiting) {
+        this.waiting?.resolve();
+        if (notify) this.onDrain?.();
       }
     }
 
     resume(through) {
+      if ((through > this.sequence && this.pending.length) || through < (this.pending[0]?.opSeq ?? this.sequence + 1) - 1) {
+        this.stop();
+        this.status('同步进度不一致，请下载当前画稿');
+        return;
+      }
       if (through > this.sequence) this.sequence = through;
       this.ready = true;
       this.status('已同步');
@@ -118,13 +153,17 @@
           this.cursor = message.cursor;
           break;
         case 'room.refresh.done':
-          this.accessReady?.();
+          if (this.access && this.access.id === message.requestId) this.access.resolve();
           return;
         case 'checkpoint.ready':
-          this.resolve?.(message);
+          if (this.check && this.check.id === message.requestId && this.check.seq === message.throughOpSeq) this.check.resolve(message);
           return;
         case 'error':
-          this.reject?.(new Error(message.code));
+          if (message.requestId) {
+            if (this.check?.id === message.requestId) this.check.reject(new Error(message.code));
+            if (this.access?.id === message.requestId) this.access.reject(new Error(message.code));
+            return;
+          }
           break;
         case 'ack':
           return;
@@ -132,37 +171,58 @@
       this.receive(message);
     }
 
+    interrupt(code) {
+      for (const request of [this.waiting, this.check, this.access]) request?.reject(new Error(code));
+    }
+
+    async waitFor(key, start) {
+      if (!this.ready || this[key]) throw new Error('realtime_not_ready');
+      const request = this[key] = {};
+      const timer = setTimeout(() => request.reject(new Error('checkpoint_timeout')), 5000);
+      try {
+        return await new Promise((resolve, reject) => {
+          Object.assign(request, { resolve, reject });
+          start?.(request);
+        });
+      } finally {
+        clearTimeout(timer);
+        this[key] = null;
+      }
+    }
+
+    waitForDrain() {
+      return this.drained ? Promise.resolve() : this.waitFor('waiting');
+    }
+
     refreshAccess() {
-      if (!this.ready || this.accessReady) return Promise.reject(new Error('realtime_not_ready'));
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { this.accessReady = null; reject(new Error('realtime_not_ready')); }, 5000);
-        this.accessReady = () => { clearTimeout(timer); this.accessReady = null; resolve(); };
-        this.send({ type: 'room.refresh' });
+      return this.waitFor('access', request => {
+        request.id = crypto.randomUUID();
+        this.send({ type: 'room.refresh', requestId: request.id });
       });
     }
 
-    checkpoint(draftRevision) {
-      if (this.sent < this.sequence) return Promise.reject(new Error('sync_backlog'));
-      if (!this.ready || this.resolve) return Promise.reject(new Error('realtime_not_ready'));
-      return new Promise((resolve, reject) => {
-        const cleanup = () => {
-          clearTimeout(timer);
-          this.resolve = this.reject = null;
-        };
-        const timer = setTimeout(() => this.reject?.(new Error('checkpoint_timeout')), 5000);
-        this.resolve = value => { cleanup(); resolve(value); };
-        this.reject = error => { cleanup(); reject(error); };
-        this.send({ type: 'checkpoint.request', draftRevision, throughOpSeq: this.sequence });
+    checkpoint(draftRevision, mediaRevision) {
+      if (!this.drained) return Promise.reject(new Error('sync_backlog'));
+      return this.waitFor('check', request => {
+        request.id = crypto.randomUUID();
+        request.seq = this.sequence;
+        this.checkpointSeq = this.sequence;
+        this.send({ type: 'checkpoint.request', requestId: request.id, draftRevision, mediaRevision, throughOpSeq: request.seq });
       });
     }
 
     saved(seq) {
-      this.pending = this.pending.filter(item => item.opSeq > seq);
+      let count = 0;
+      while (count < this.pending.length && this.pending[count].opSeq <= seq) {
+        this.queuedPoints -= this.pending[count++].points?.length ?? 0;
+      }
+      this.pending.splice(0, count);
     }
 
     stop() {
       this.closed = true;
-      this.reject?.(new Error('connection_closed'));
+      this.ready = false;
+      this.interrupt('connection_closed');
       clearTimeout(this.timer);
       clearTimeout(this.drainTimer);
       this.socket?.close();

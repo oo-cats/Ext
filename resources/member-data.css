@@ -1,0 +1,32 @@
+.ExtMemberData {
+  padding: 0 14px;
+  border: 1px solid var(--control-bg);
+  border-radius: var(--border-radius, 6px);
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.ExtMemberData summary { padding: 12px 0; cursor: pointer; }
+.ExtMemberData summary::marker { color: var(--muted-color); }
+.ExtMemberData summary span { margin-inline-start: 10px; }
+.ExtMemberData summary span, .ExtMemberData p { font-size: .94em; color: var(--muted-color); }
+.ExtMemberData-body { margin-bottom: 12px; }
+.ExtMemberData-body > p { margin: 0 0 8px; }
+.ExtMemberData-body > .Button { margin-bottom: 10px; }
+.ExtMemberData ul { list-style: none; padding: 0; margin: 12px 0; border-bottom: 1px solid var(--control-bg); }
+.ExtMemberData li {
+  display: flex;
+  gap: 4px 16px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-top: 1px solid var(--control-bg);
+}
+.ExtMemberData li > div:first-child { flex: 1; min-width: 0; }
+.ExtMemberData li p { margin: 4px 0 0; line-height: 1.6; }
+.ExtMemberData-links { display: flex; flex-wrap: wrap; gap: 0 14px; align-items: center; }
+.ExtMemberData-links a { display: inline-flex; align-items: center; min-height: 36px; }
+@container (max-width: 34rem) {
+  .ExtMemberData summary span { display: block; margin: 4px 0 0 1em; }
+  .ExtMemberData li { flex-direction: column; align-items: stretch; }
+  .ExtMemberData-links a { min-height: 44px; }
+}

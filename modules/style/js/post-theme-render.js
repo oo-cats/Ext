@@ -394,7 +394,7 @@
             m('.Post-body', content),
             m('aside.Post-actions', m('ul', [
               m('li', m('button.Button.Button--icon.ExtPosts-actionIcon', { type: 'button', title: '评分', 'aria-label': '评分' }, icon('star'))),
-              m('li', button('打赏', 'Button--link ExtPosts-tipButton')),
+              m('li', m('button.Button.Button--icon.ExtPosts-actionIcon.ExtPosts-tipButton', { type: 'button', title: '打赏', 'aria-label': '打赏' }, icon('coins'))),
             ])),
             m('footer.Post-footer', m('ul', m('li', '2 条回复'))),
           ]),

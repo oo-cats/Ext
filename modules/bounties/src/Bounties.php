@@ -10,11 +10,13 @@ use Flarum\Post\CommentPost;
 use Flarum\User\Guest;
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\Query\Builder;
 use Local\Ext\Common\Api;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\DisplayAmount;
 use Local\Ext\Common\Input;
 use Local\Ext\Common\MemberNotices;
+use Local\Ext\Common\Operations;
 use Local\Ext\Common\RetryBackoff;
 use Local\Ext\Posts\PostActivity;
 use Local\Ext\Posts\Documents\Rules;
@@ -37,12 +39,12 @@ final readonly class Bounties
     public function publish(User $actor, array $data, array $fields, Closure $native): Discussion
     {
         Api::authorize($actor);
-        Input::fields($fields, ['createRequestId', 'currencyId', 'amount', 'collectDays', 'criteria'],
-            ['createRequestId', 'currencyId', 'amount', 'collectDays']);
+        Input::fields($fields, ['createRequestId', 'currencyId', 'amount', 'expiresAt', 'criteria'],
+            ['createRequestId', 'currencyId', 'amount', 'expiresAt']);
         $request = Input::requestId($fields['createRequestId']);
         $currency = Input::id($fields['currencyId'], 'currencyId');
         $amount = Input::amount($fields['amount'], 'amount');
-        $days = Input::integer($fields['collectDays'], 'collectDays', 1, 30);
+        $expiresAt = Input::time($fields['expiresAt'], 'expiresAt') ?? Input::bad('expiresAt');
         $criteria = trim(Input::text($fields['criteria'] ?? '', 'criteria', 300, true));
         $tags = $data['relationships']['tags']['data'] ?? [];
         if (!is_array($tags) || $tags === []) {
@@ -53,7 +55,7 @@ final readonly class Bounties
         $attributes = $data['attributes'];
         $content = Input::text($attributes['content'] ?? null, 'data/attributes/content', 63000);
         $fingerprint = hash('sha256', Input::json([$attributes['extDocumentSelection'], $tagIds, $attributes['title'] ?? null,
-            $content, $currency, $amount, $days, $criteria]));
+            $content, $currency, $amount, $expiresAt, $criteria]));
         $byRequest = $this->db->table(self::TABLE)->where(['sponsor_user_id' => $actor->id, 'create_request_id' => $request]);
 
         if ($existing = (clone $byRequest)->first()) {
@@ -69,6 +71,12 @@ final readonly class Bounties
         Api::authorize($actor, 'bounty.create');
         $actor->assertCan('startDiscussion');
         $this->policy->check($actor, $currency, $amount, $tagIds);
+        $opened = $this->now();
+        $deadline = str_replace('T', ' ', substr($expiresAt, 0, -1));
+        $latest = gmdate('Y-m-d H:i:s', strtotime($opened.' UTC') + Policy::MAX_DAYS * 86400);
+        if ($deadline <= $opened || $deadline > $latest) {
+            Input::bad('expiresAt', 'bounty_deadline_out_of_range');
+        }
         $id = (string) $this->db->table(self::TABLE)->insertGetId([
             'sponsor_user_id' => $actor->id, 'create_request_id' => $request, 'create_fingerprint' => $fingerprint,
             'currency_id' => $currency, 'amount_minor' => $amount, 'criteria' => $criteria === '' ? null : $criteria,
@@ -81,13 +89,9 @@ final readonly class Bounties
         if (!$firstPost instanceof CommentPost || !$this->available($discussion) || !$this->available($firstPost)) {
             throw new ApiError('bounty_requires_immediate_publication');
         }
-        $opened = $this->now();
-        $openedTime = strtotime($opened.' UTC');
-        $collect = gmdate('Y-m-d H:i:s', $openedTime + $days * 86400);
-        $award = gmdate('Y-m-d H:i:s', $openedTime + ($days + 1) * 86400);
         $this->db->table(self::TABLE)->where('id', $id)->update([
             'discussion_id' => $discussion->id, 'hold_transaction_id' => $hold,
-            'opened_at' => $opened, 'collect_until' => $collect, 'award_until' => $award, 'next_run_at' => $award,
+            'opened_at' => $opened, 'award_until' => $deadline, 'next_run_at' => $deadline,
         ]);
 
         return $discussion;
@@ -142,6 +146,76 @@ final readonly class Bounties
         return $this->project($actor, $row, $this->discussion($actor, $row), gmdate('Y-m-d H:i:s'));
     }
 
+    /** A pending answer must be visible to its sponsor, from another member and submitted before the deadline. */
+    private static function visibleRows(Builder $rows, User $actor, string $filter): Builder
+    {
+        $posts = CommentPost::query()->whereVisibleTo($actor)
+            ->where('posts.type', CommentPost::$type)->whereNull('posts.hidden_at');
+        $discussions = Discussion::query()->whereVisibleTo($actor)->whereNull('discussions.hidden_at')
+            ->whereIn('discussions.first_post_id', (clone $posts)->select('posts.id'));
+        $rows->whereIn('ext_bounties.discussion_id', $discussions->select('discussions.id'));
+        if ($filter === 'todo' || $filter === 'mine') $rows->where('sponsor_user_id', $actor->id);
+        if ($filter === 'participated' || $filter === 'todo') {
+            $posts->where('posts.number', '>', 1)
+                ->whereColumn('posts.discussion_id', 'ext_bounties.discussion_id')
+                ->where('posts.user_id', $filter === 'todo' ? '!=' : '=', $actor->id);
+            if ($filter === 'todo') $posts->whereColumn('posts.created_at', '<', 'ext_bounties.award_until');
+            $rows->whereExists($posts->selectRaw('1')->toBase());
+        }
+        if ($filter === 'todo' || $filter === 'soon') {
+            $rows->where('ext_bounties.status', 'open')->whereRaw('award_until > UTC_TIMESTAMP()');
+            if ($filter === 'soon') $rows->whereRaw('award_until <= UTC_TIMESTAMP() + INTERVAL 1 DAY');
+        }
+        return $rows;
+    }
+
+    public function inbox(User $actor, array $query, \Local\Ext\Common\Tokens $tokens): array
+    {
+        Api::authorize($actor);
+        Input::fields($query, ['filter', 'limit', 'cursor']);
+        $filter = Input::option($query['filter'] ?? 'todo', 'filter', ['todo', 'mine', 'participated', 'soon']);
+        $now = $this->now();
+        $rows = self::visibleRows($this->viewQuery(), $actor, $filter)
+            ->join('discussions as d', 'd.id', '=', 'ext_bounties.discussion_id')->addSelect('d.title');
+        [$page, $next] = $tokens->page($rows, $query, 'bounty-member:'.$actor->id,
+            in_array($filter, ['mine', 'participated'], true), 'ext_bounties.id', 'award_until');
+        return [$page->map(fn ($r) => array_replace($this->project($actor, $r, null, $now, true),
+            ['discussionId' => (string) $r->discussion_id, 'title' => $r->title]))->all(), $next];
+    }
+
+    public static function deadlineVisible(User $actor, int|string $bountyId): bool
+    {
+        if ($actor->isGuest() || !$actor->can('viewForum')) return false;
+        return self::visibleRows($actor->getConnection()->table(self::TABLE), $actor, 'todo')
+            ->where('id', $bountyId)->whereRaw('award_until <= UTC_TIMESTAMP() + INTERVAL 1 DAY')->exists();
+    }
+
+    public function remind(int $limit, ?int $onlyId = null): void
+    {
+        $ids = $this->db->table(self::TABLE)->where('status', 'open')->whereNull('reminded_at')
+            ->when($onlyId !== null, fn ($q) => $q->where('id', $onlyId))
+            ->whereRaw('award_until > UTC_TIMESTAMP() AND award_until <= UTC_TIMESTAMP() + INTERVAL 1 DAY')
+            ->whereExists(static fn ($q) => $q->from('posts')->selectRaw('1')
+                ->whereColumn('posts.discussion_id', 'ext_bounties.discussion_id')
+                ->whereColumn('posts.user_id', '!=', 'ext_bounties.sponsor_user_id')
+                ->whereColumn('posts.created_at', '<', 'ext_bounties.award_until')
+                ->where('posts.number', '>', 1)->where('type', 'comment')->whereNull('hidden_at'))
+            ->orderBy('award_until')->orderBy('id')->limit($limit)->pluck('id');
+        foreach ($ids as $id) {
+            $this->db->transaction(function () use ($id): void {
+                $row = $this->locked((string) $id);
+                if ($row->status !== 'open' || $row->reminded_at) return;
+                $owner = User::find($row->sponsor_user_id);
+                if ($owner && self::deadlineVisible($owner, $id)) {
+                    MemberNotices::record($this->db, $owner->id, 'bountyDue', (string) $id, [
+                        'title' => '悬赏即将截止，请查看待采纳的回答', 'route' => 'ext.todo', 'routeParams' => ['box' => 'todo'],
+                    ]);
+                }
+                $this->db->table(self::TABLE)->where('id', $id)->update(['reminded_at' => $this->now()]);
+            }, 3);
+        }
+    }
+
     /** The native endpoint has already scoped the discussion collection for the viewer. */
     public function decorate(User $actor, iterable $discussions, bool $listing): void
     {
@@ -166,12 +240,12 @@ final readonly class Bounties
     {
         $phase = $row->status;
         if ($phase === 'open') {
-            $phase = $now < $row->collect_until ? 'collecting' : ($now < $row->award_until ? 'review' : 'refundPending');
+            $phase = $now < $row->award_until ? 'collecting' : 'refundPending';
         }
         $summary = ['id' => (string) $row->id, 'discussionId' => $discussion ? (string) $discussion->id : null,
             'currency' => ['id' => (string) $row->currency_id, 'name' => $row->currency_name, 'scale' => (int) $row->currency_scale],
             'amount' => (string) $row->amount_minor, 'status' => $row->status, 'phase' => $phase,
-            'collectUntil' => Input::iso($row->collect_until), 'awardUntil' => Input::iso($row->award_until),
+            'expiresAt' => Input::iso($row->award_until),
             'revision' => (int) $row->revision, 'serverNow' => Input::iso($now)];
         if ($listing) {
             return $summary;
@@ -184,7 +258,7 @@ final readonly class Bounties
 
         return $summary + ['criteria' => $row->criteria, 'winner' => $winner ? ['id' => (string) $winner->id,
             'number' => (int) $winner->number] : null, 'canAward' => $owner && $discussion
-                && $this->available($discussion) && in_array($phase, ['collecting', 'review'], true)];
+                && $this->available($discussion) && $phase === 'collecting'];
     }
 
     private function replies(User $actor, Discussion $discussion): object
@@ -231,7 +305,7 @@ final readonly class Bounties
                 throw new ApiError('bounty_closed');
             }
             if ((int) $reply->number <= 1 || !$reply->user_id || (int) $reply->user_id === $actor->id
-                || !$this->available($reply) || $reply->created_at->format('Y-m-d H:i:s') >= $row->collect_until) {
+                || !$this->available($reply) || $reply->created_at->format('Y-m-d H:i:s') >= $row->award_until) {
                 Input::bad('replyId', 'bounty_reply_ineligible');
             }
             if (!hash_equals(PostActivity::contentHash($reply), $hash)) {
@@ -259,6 +333,12 @@ final readonly class Bounties
     private function close(object $row, User $actor, string $payment, string $now, string $status, string $reason,
         ?string $note, array $extras = []): void
     {
+        if ($row->reminded_at !== null) {
+            $notice = $this->db->table(MemberNotices::TABLE)->where([
+                'kind' => 'bountyDue', 'user_id' => $row->sponsor_user_id, 'notice_key' => (string) $row->id,
+            ])->lockForUpdate()->first();
+            if ($notice) MemberNotices::withdraw($this->db, $notice);
+        }
         $this->db->table(self::TABLE)->where('id', $row->id)->update($extras + [
             'status' => $status, 'revision' => $row->revision + 1, 'close_transaction_id' => $payment,
             'closed_at' => $now, 'closed_by' => $actor->id, 'close_reason' => $reason, 'close_note' => $note,
@@ -270,6 +350,10 @@ final readonly class Bounties
     {
         $payment = $this->ledger->reverse($actor, (string) $row->hold_transaction_id, 'bounty', (string) $row->id);
         $this->close($row, $actor, $payment, $now, 'refunded', $reason, $note);
+        if (!$actor->isGuest()) {
+            Operations::record($this->db, $actor, 'bounty.manage', $reason === 'expired' ? 'bounty.retry' : 'bounty.cancel',
+                'bounty', (string) $row->id, userId: (string) $row->sponsor_user_id, reference: $payment);
+        }
     }
 
     /** Called inside the discussion mutation transaction with the discussion already locked. */

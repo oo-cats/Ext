@@ -20,7 +20,7 @@ use Psr\Http\Server\RequestHandlerInterface;
 
 final readonly class DraftController implements RequestHandlerInterface
 {
-    public const SCENES = ['discussion', 'reply', 'short', 'wiki', 'playlist'];
+    public const SCENES = ['discussion', 'reply', 'short', 'wiki', 'playlist', 'edit'];
     public const LIMIT_SETTING = 'local-ext.draftLimit';
     public const DEFAULT_LIMIT = 100;
 
@@ -144,7 +144,7 @@ final readonly class DraftController implements RequestHandlerInterface
 
     private function list(User $actor, Builder $owned, array $query): JsonResponse
     {
-        Input::fields($query, ['scene', 'discussionId', 'postId', 'limit', 'cursor']);
+        Input::fields($query, ['scene', 'discussionId', 'postId', 'entryId', 'proposalId', 'limit', 'cursor']);
         if (isset($query['scene'])) {
             $owned->where('scene', Input::option($query['scene'], 'scene', self::SCENES));
         }
@@ -152,6 +152,16 @@ final readonly class DraftController implements RequestHandlerInterface
             if (isset($query[$key])) {
                 $owned->where($column, $query[$key] === '0' ? null : self::contextId($query[$key], $key));
             }
+        }
+
+        if (isset($query['entryId'])) {
+            $owned->where('payload->wikiProposal->entryId', (string) Input::id($query['entryId'], 'entryId'));
+            if (!isset($query['proposalId'])) {
+                $owned->whereNull('payload->wikiProposal->id');
+            }
+        }
+        if (isset($query['proposalId'])) {
+            $owned->where('payload->wikiProposal->id', (string) Input::id($query['proposalId'], 'proposalId'));
         }
 
         [$rows, $next] = $this->tokens->page($owned->select(['id', 'scene', 'discussion_id', 'post_id', 'summary', 'revision', 'updated_at']),
@@ -175,32 +185,83 @@ final readonly class DraftController implements RequestHandlerInterface
         $input = Input::object($value, 'draft');
         $payload = ['content' => Input::text($input['content'] ?? '', 'content', 63000, true)];
         $fields = ['content'];
+        if ($scene === 'edit' && isset($input['baseHash'])) {
+            $fields[] = 'baseHash';
+            $hash = Input::text($input['baseHash'], 'baseHash', 64);
+            if (!preg_match('/^[a-f0-9]{64}$/D', $hash)) Input::bad('baseHash');
+            $payload['baseHash'] = $hash;
+        }
+        if (in_array($scene, ['wiki', 'discussion'], true)) {
+            $fields[] = 'wikiProposal';
+            if (isset($input['wikiProposal'])) {
+                $context = Input::object($input['wikiProposal'], 'wikiProposal');
+                Input::fields($context, ['entryId', 'baseRevisionId', 'id', 'expectedCandidateId', 'fromRevision'], ['entryId', 'baseRevisionId']);
+                $payload['wikiProposal'] = [
+                    'entryId' => isset($context['entryId']) ? Input::id($context['entryId'], 'entryId') : null,
+                    'baseRevisionId' => isset($context['baseRevisionId']) ? Input::integer($context['baseRevisionId'], 'baseRevisionId', 1, PHP_INT_MAX) : null,
+                ];
+                if (isset($context['fromRevision'])) {
+                    $payload['wikiProposal']['fromRevision'] = Input::integer($context['fromRevision'], 'fromRevision', 1, PHP_INT_MAX);
+                }
+                if (isset($context['id'])) {
+                    $payload['wikiProposal']['id'] = Input::id($context['id'], 'id');
+                    $payload['wikiProposal']['expectedCandidateId'] = Input::integer($context['expectedCandidateId'] ?? null, 'expectedCandidateId', 1, PHP_INT_MAX);
+                }
+            }
+        }
         if ($scene === 'discussion') {
-            $fields = ['content', 'title', 'tagIds', 'musicFolderId', 'bounty'];
+            $fields = [...$fields, 'title', 'tagIds', 'musicFolderId', 'bounty'];
+            // A resume hint only. Publication always checks the rules or the stored target.
+            if (array_key_exists('selection', $input)) {
+                $fields[] = 'selection';
+                $selection = Input::text($input['selection'], 'selection', 112);
+                if ($selection !== 'discussion') {
+                    if (!preg_match('/^([^@]+)@([1-9][0-9]{0,9})$/D', $selection, $parts) || $parts[1] === 'discussion') {
+                        Input::bad('selection');
+                    }
+                    Input::typeKey($parts[1], 'selection');
+                    Input::integer((int) $parts[2], 'selection');
+                }
+                $payload['selection'] = $selection;
+            }
             $payload['title'] = Input::text($input['title'] ?? '', 'title', 200, true);
             $payload['tagIds'] = array_values(array_unique(array_map(
                 static fn ($id) => Input::id($id, 'tagIds'), Input::list($input['tagIds'] ?? [], 'tagIds', 100))));
             if (array_key_exists('bounty', $input)) {
                 $bounty = Input::object($input['bounty'], 'bounty');
-                Input::fields($bounty, ['currencyId', 'amount', 'collectDays', 'criteria']);
+                Input::fields($bounty, ['currencyId', 'amount', 'expiresAt', 'criteria']);
                 $currency = $bounty['currencyId'] ?? '';
+                $expiresAt = $bounty['expiresAt'] ?? null;
                 $payload['bounty'] = [
                     'currencyId' => $currency === '' ? '' : Input::id($currency, 'bounty.currencyId'),
                     'amount' => Input::text($bounty['amount'] ?? '', 'bounty.amount', 28, true),
-                    'collectDays' => Input::text($bounty['collectDays'] ?? '', 'bounty.collectDays', 2, true),
+                    'expiresAt' => $expiresAt === '' ? '' : Input::time($expiresAt, 'bounty.expiresAt'),
                     'criteria' => Input::text($bounty['criteria'] ?? '', 'bounty.criteria', 300, true),
                 ];
             }
         }
         if ($scene === 'playlist') {
-            $fields = [...$fields, 'musicRevision', 'musicFolderId'];
+            $fields = [...$fields, 'musicRevision', 'musicFolderId', 'musicTitle'];
+            if (isset($input['musicTitle'])) $payload['musicTitle'] = Input::text($input['musicTitle'], 'musicTitle', 80, true);
             $payload['musicRevision'] = Input::integer($input['musicRevision'] ?? null, 'musicRevision', 0, 4294967295);
         }
         if ($scene === 'wiki') {
-            $fields[] = 'wikiRevision';
+            $fields = [...$fields, 'wikiRevision', 'wikiBaseRevisionId'];
+            if (isset($input['wikiBaseRevisionId'])) {
+                $payload['wikiBaseRevisionId'] = Input::integer($input['wikiBaseRevisionId'], 'wikiBaseRevisionId', 1, PHP_INT_MAX);
+            }
             if (isset($input['wikiRevision'])) {
                 $payload['wikiRevision'] = Input::integer($input['wikiRevision'], 'wikiRevision', 0, 4294967295);
             }
+        }
+        if (in_array($scene, ['wiki', 'discussion'], true)) {
+            $fields = [...$fields, 'reviewSummary', ...\Local\Ext\Wiki\Bibliography::FIELDS];
+            if (isset($input['reviewSummary'])) $payload['reviewSummary'] = Input::text($input['reviewSummary'], 'reviewSummary', 160, true);
+            $payload += \Local\Ext\Wiki\Bibliography::read($input);
+        }
+        if (in_array($scene, ['wiki', 'discussion'], true) && isset($input['wikiBylines'])) {
+            $fields[] = 'wikiBylines';
+            $payload['wikiBylines'] = self::bylines($input['wikiBylines']);
         }
         Input::fields($input, $fields);
         if (array_key_exists('musicFolderId', $input)) {
@@ -208,6 +269,39 @@ final readonly class DraftController implements RequestHandlerInterface
         }
 
         return $payload;
+    }
+
+    // Keep edits against their previous text ranges. Wiki reconciles them with the new text on preview and submission.
+    private static function bylines(mixed $value): array
+    {
+        $data = Input::object($value, 'wikiBylines');
+        Input::fields($data, ['paragraphs', 'bylineReason', 'autoByline', 'templateDigest', 'conflictDraft'], ['paragraphs']);
+        foreach (['autoByline', 'conflictDraft'] as $field) {
+            if (array_key_exists($field, $data)) Input::flag($data[$field], $field);
+        }
+        if (isset($data['templateDigest']) && !preg_match('/^[a-f0-9]{64}$/D', Input::text($data['templateDigest'], 'templateDigest', 64))) {
+            Input::bad('templateDigest');
+        }
+        if (isset($data['bylineReason'])) Input::text($data['bylineReason'], 'bylineReason', 1000, true);
+        $key = static function (mixed $id): void {
+            if (!is_string($id) || !preg_match('/^p-[a-f0-9]{16}$/D', $id)) Input::bad('paragraphs/id');
+        };
+        foreach (Input::list($data['paragraphs'], 'paragraphs', 4096) as $row) {
+            $row = Input::object($row, 'paragraphs');
+            $required = ['start', 'end', 'hash', 'authors', 'anonymous', 'source'];
+            Input::fields($row, [...$required, 'id', 'origins', 'skipAuto'], $required);
+            if (array_key_exists('skipAuto', $row)) Input::flag($row['skipAuto'], 'skipAuto');
+            if (isset($row['id'])) $key($row['id']);
+            $start = Input::integer($row['start'], 'start', 0, 126000);
+            Input::integer($row['end'], 'end', $start, 126000);
+            if (!preg_match('/^[a-f0-9]{64}$/D', Input::text($row['hash'], 'hash', 64))) Input::bad('hash');
+            Input::flag($row['anonymous'], 'anonymous');
+            Input::text($row['source'], 'source', 500, true);
+            foreach (Input::list($row['authors'], 'authors', 12) as $userId) Input::id($userId, 'authors');
+            foreach (Input::list($row['origins'] ?? [], 'origins', 4096) as $origin) $key($origin);
+        }
+
+        return $data;
     }
 
     private function values(array $draft): array

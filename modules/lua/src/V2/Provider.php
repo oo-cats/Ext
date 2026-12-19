@@ -15,7 +15,6 @@ use Laminas\Diactoros\ServerRequest;
 use Local\Ext\Lua\Business\Eligibility;
 use Local\Ext\Lua\Business\Facts;
 use Local\Ext\Lua\Business\MysqlRules;
-use Local\Ext\Lua\Context;
 use Local\Ext\Lua\Failure;
 use Local\Ext\Lua\Library;
 use Local\Ext\Lua\Registry;
@@ -25,7 +24,7 @@ use Local\Ext\Wiki\EntryFields;
 use Local\Ext\Wiki\WikiDocument;
 use Local\Ext\Wiki\WikiPost;
 use Local\Ext\Wiki\WikiTags;
-use Local\Ext\Wiki\WikiWrites;
+use Local\Ext\Wiki\WikiProposals;
 
 final readonly class Provider
 {
@@ -71,6 +70,10 @@ final readonly class Provider
 
             return array_intersect_key((array) $fact, array_flip(['state', 'value', 'reason', 'coverage', 'lower_bound', 'progress']));
         });
+        $registry->workflowApi('posts.acknowledgement.check', 1, [
+            'online' => true, 'input' => self::object(['topic_id' => $id], ['topic_id']), 'output' => $verdict,
+        ], fn (array $args, Invocation $invocation): array => $this->container->make(Facts::class)
+            ->acknowledgement($invocation->actor, $args['topic_id'], $invocation->run->as_of));
         $registry->workflowApi('rule.not', 1, ['online' => true, 'input' => $verdict, 'output' => $verdict],
             static fn (array $args): array => match ($args['state']) {
                 'met' => ['state' => 'unmet'],
@@ -338,14 +341,13 @@ final readonly class Provider
         if ($entry === null) {
             return ['state' => 'conflict', 'reason' => 'wiki_entry_unavailable'];
         }
-        $result = $this->container->make(WikiWrites::class)->patchFields($entry, $context->actor, $patch, $args['expected_revision'],
-            $context->data['event'] ?? null, $context->run->binding);
+        $result = $this->container->make(WikiProposals::class)->fieldChange($entry, $context->actor, $patch, $args['expected_revision']);
         if ($result === null) {
             return ['state' => 'conflict', 'reason' => 'wiki_revision_changed'];
         }
 
-        return ['state' => $result['revision'] === $args['expected_revision'] ? 'unchanged' : 'applied',
-            'receipt_id' => $commandKey, 'data' => ['revision' => $result['revision']]];
+        return ['state' => $result['proposalId'] === null ? 'unchanged' : 'applied',
+            'receipt_id' => $commandKey, 'data' => ['revision' => $result['revision'], 'proposal_id' => $result['proposalId']]];
     }
 
     private function paginate($query, array $args, Invocation $context, string $name, callable $project): array
@@ -381,7 +383,7 @@ final readonly class Provider
         $people = $context->people();
         $candidates = $people === null ? $ids : array_values(array_intersect($ids, $people));
         $visible = User::query()->whereVisibleTo($context->actor)->whereIn('id', $candidates)->pluck('id')->map(static fn ($id) => (string) $id)->all();
-        $window = Facts::window($this->context($context, null, (array) ($args['window'] ?? [])));
+        $window = Facts::window($context->run->as_of, (array) ($args['window'] ?? []));
         $rows = [];
         $seen = [];
         foreach ($args['sources'] as $source) {
@@ -482,7 +484,8 @@ final readonly class Provider
             throw new Failure('scope_denied', 403);
         }
 
-        return $this->rules->check($this->context($context, $args['user_id'], (array) ($args['window'] ?? [])), $args['rule'], (array) $args['args']);
+        return $this->rules->check($context->actor, $args['user_id'], $args['rule'], (array) $args['args'],
+            Facts::window($context->run->as_of, (array) ($args['window'] ?? [])));
     }
 
     private function batchRule(array $args, Invocation $context, Registry $registry): array
@@ -508,62 +511,34 @@ final readonly class Provider
     private function predict(string $action, array $args, Invocation $context, string $commandKey): array
     {
         $this->review->validate($context, $args['user_id'], $args['proof_refs'] ?? []);
-        $item = $this->changeItem($action, $args, $context);
-        $unchanged = $item['previously_granted'] === ($action === 'grant')
-            && ($action === 'revoke' || $item['expires_at'] === $item['previous_expiry']);
-        $receipt = ['state' => $unchanged ? 'unchanged' : 'applied', 'receipt_id' => $commandKey, 'data' => [
-            'revision' => (string) ($item['revision'] + ($unchanged ? 0 : 1)),
-        ]];
+        $plan = $this->eligibility->change($context, $action, $args, preview: true);
 
-        return [$receipt, $item];
+        return [$this->receipt($plan, $commandKey), ['revision' => $plan['revision']]];
     }
 
     private function change(string $action, array $args, Invocation $context, string $commandKey, ?object $plan): array
     {
-        $item = $plan === null ? $this->changeItem($action, $args, $context) : (array) $plan;
-        if (!$context->permitsUser($args['user_id'])) {
-            throw new Failure('scope_denied', 403);
-        }
-        $context->restrict('eligibility_keys', $args['key']);
         $this->review->validate($context, $args['user_id'], $args['proof_refs'] ?? [], apply: true);
-        $result = $this->eligibility->apply($this->context($context, $item['user_id']), $item);
-        if ($result['state'] === 'stale') {
-            return ['state' => 'conflict', 'reason' => $result['reason']];
-        }
+        $current = $this->eligibility->change($context, $action, $args, approvedRevision: $plan?->revision);
+        $result = $this->receipt($current, $commandKey);
         if ($result['state'] === 'applied') {
             Events::record($this->db, 'eligibility.changed', 'eligibility:'.$commandKey, (string) $context->actor->id,
-                $item['user_id'], 'eligibility:'.$item['key'], ['user_id' => $item['user_id'], 'action' => $action, 'key' => $item['key']],
+                $args['user_id'], 'eligibility:'.$args['key'], ['user_id' => $args['user_id'], 'action' => $action, 'key' => $args['key']],
                 $context->data['event'] ?? null, $context->run->binding);
         }
 
-        return ['state' => $result['state'], 'receipt_id' => $commandKey, 'data' => ['revision' => (string) $result['revision']]];
+        return $result;
     }
 
-    private function changeItem(string $action, array $args, Invocation $context): array
+    private function receipt(array $plan, string $commandKey): array
     {
-        if (!$context->permitsUser($args['user_id'])) {
-            throw new Failure('scope_denied', 403);
-        }
-        $context->restrict('eligibility_keys', $args['key']);
-        $item = $this->eligibility->plan($this->context($context, $args['user_id']), [[
-            'user_id' => $args['user_id'], 'key' => $args['key'], 'action' => $action, 'expires_at' => $args['expires_at'] ?? null,
-        ]])[0]['data'];
-        if (isset($args['expected_revision'])) {
-            if (!preg_match('/\A(0|[1-9][0-9]{0,9})\z/', $args['expected_revision'])) {
-                throw new Failure('invalid_revision');
-            }
-            $item['revision'] = (int) $args['expected_revision'];
+        if ($plan['state'] === 'conflict') {
+            return ['state' => 'conflict', 'reason' => $plan['reason']];
         }
 
-        return $item;
-    }
-
-    private function context(Invocation $context, ?string $subject, array $period = []): Context
-    {
-        return new Context(
-            $context->actor, 'preview', $context->run->hook, $subject, $context->run->source, $context->run->scope,
-            [], ['period' => $period], str_replace(' ', 'T', $context->run->as_of).'Z',
-        );
+        return ['state' => $plan['state'], 'receipt_id' => $commandKey, 'data' => [
+            'revision' => (string) ($plan['revision'] + ($plan['state'] === 'applied' ? 1 : 0)),
+        ]];
     }
 
     private function state(array $args, Invocation $context)

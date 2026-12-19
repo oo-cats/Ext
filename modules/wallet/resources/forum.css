@@ -1,3 +1,5 @@
+.ExtWallet { container: ext-wallet / inline-size; min-inline-size: 0; }
+
 .ExtWallet-title {
   font-size: 28px;
   margin: 0 0 24px;
@@ -62,6 +64,8 @@
   margin-bottom: 0;
 }
 
+.ExtWallet-filter { min-inline-size: 0; max-inline-size: 100%; margin: 0; }
+
 .ExtWallet-filter .FormControl {
   width: auto;
   max-width: ~"min(100%, 15rem)";
@@ -111,7 +115,7 @@
   outline-offset: 2px;
 }
 
-@media (max-width: 480px) {
+@container ext-wallet (max-width: 30rem) {
   .ExtWallet-title {
     font-size: 24px;
   }
@@ -124,4 +128,50 @@
     justify-items: start;
     text-align: start;
   }
+}
+
+.ExtWallet-sectionHead h3 { margin-inline-end: auto; }
+.ExtWallet-filters:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(144px, 1fr) minmax(110px, .85fr) repeat(2, minmax(164px, 1fr)) auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.ExtWallet-filters .ExtOps-date, .ExtWallet-filterActions {
+  display: flex;
+  margin: 0;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.ExtWallet-filters .FormControl { min-width: 0; width: 100%; height: 44px; }
+.ExtWallet-filterActions .Button { flex: 1; }
+.ExtWallet-dot {
+  display: inline-block;
+  width: .5em;
+  height: .5em;
+  margin-inline-start: .45em;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: var(--primary-color);
+}
+.ExtWallet-pending, .ExtWallet-filterError { grid-column-start: 1; grid-column-end: -1; }
+.ExtWallet .ExtWallet-filterError { color: var(--validation-error-color, #ad3029); }
+.ExtWallet-entryInfo a { max-width: 100%; overflow-wrap: anywhere; }
+@container ext-wallet (max-width: 810px) {
+  .ExtWallet-filters:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ExtWallet-filterActions { grid-column: span 2; justify-self: end; }
+}
+@container ext-wallet (max-width: 400px) {
+  .ExtWallet-sectionHead h3 { flex-basis: 100%; }
+  .ExtWallet-filter { flex: 1; flex-wrap: nowrap; white-space: nowrap; }
+  .ExtWallet-filter .FormControl { flex: 1; min-width: 0; }
+  .ExtWallet-filters:not([hidden]) { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+  .ExtWallet-filters .ExtOps-date { grid-column: span 2; }
+  .ExtWallet-filterActions { justify-self: stretch; }
+  .ExtWallet-filters select { padding-inline: 10px; }
+}
+@container ext-wallet (max-width: 240px) {
+  .ExtWallet-filters select { grid-column: span 2; }
 }

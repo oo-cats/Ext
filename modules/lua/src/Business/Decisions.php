@@ -34,9 +34,6 @@ final readonly class Decisions
             return new PolicyTicket($hook, $scope, (string) $actor->id, $subject, $this->digest(null),
                 Json::digest([$data, $evidence]), $expires, null);
         }
-        if ((int) $binding->contract_version !== 2) {
-            throw new Failure('policy_proof_unavailable', 409);
-        }
         $policy = $this->digest($binding);
         $decision = $this->workflow->decide($hook, $actor, $subject, $scope, $data);
         if (($decision['binding'] ?? null) !== $binding->key || ($decision['revision'] ?? null) !== (int) $binding->revision
@@ -79,17 +76,6 @@ final readonly class Decisions
         return Json::digest($binding === null ? null : [$binding->key, (int) $binding->version, (int) $binding->revision, (int) $binding->policy_revision]);
     }
 
-    /** Call within the owning confirmation transaction when authorizing a protected change. */
-    public function task(User $actor, string $subjectId, string $task, array $period): ?array
-    {
-        return $this->workflow->decide('tasks.check', $actor, $subjectId, 'task:'.$task, ['period' => $period]);
-    }
-
-    public function achievement(User $actor, string $subjectId, string $achievement, array $period): ?array
-    {
-        return $this->workflow->decide('achievements.check', $actor, $subjectId, 'achievement:'.$achievement, ['period' => $period]);
-    }
-
     /** @return array<int|string, true> */
     public function scopedShopRules(array $productIds, bool $lock = false): array
     {
@@ -101,9 +87,9 @@ final readonly class Decisions
         }
         $query = $this->db->table('ext_lua_bindings')
             ->where('slot', ':decision')
-            ->whereIn('hook', ['shop.policy', 'shop.quote', 'shop.confirm'])
+            ->where('contract_version', 2)->where('hook', 'shop.policy')
             ->whereIn('scope', array_map(static fn ($id) => 'product:'.$id, $productIds))
-            ->where(static fn ($state) => $state->whereNull('control_state')->orWhere('control_state', '<>', 'inherit'));
+            ->where('control_state', '<>', 'inherit');
         $products = [];
         foreach (($lock ? $query->sharedLock() : $query)->pluck('scope') as $scope) {
             $products[substr($scope, strlen('product:'))] = true;
@@ -120,8 +106,7 @@ final readonly class Decisions
             'entitlement' => $entitlement,
             'options' => array_values($options),
         ];
-        $result = $this->workflow->decide('shop.policy', $buyer, (string) $buyer->id, 'product:'.$product, $data, $confirm)
-            ?? $this->workflow->decide($confirm ? 'shop.confirm' : 'shop.quote', $buyer, (string) $buyer->id, 'product:'.$product, $data, $confirm);
+        $result = $this->workflow->decide('shop.policy', $buyer, (string) $buyer->id, 'product:'.$product, $data, $confirm);
         if (($result['verdict']['state'] ?? null) === 'met' && !in_array($result['verdict']['option'] ?? null, $options, true)) {
             $result['verdict'] = ['state' => 'unknown', 'reason' => 'unsupported_product_option'];
         }

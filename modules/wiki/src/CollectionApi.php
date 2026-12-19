@@ -25,12 +25,15 @@ final class CollectionApi extends Api
             return $this->response($this->collection->read($actor, $id));
         }
 
-        Input::fields($body, ['status', 'favorite']);
+        Input::fields($body, ['status', 'favorite', 'episode']);
         if ($body === []) {
             Input::bad('/');
         }
         if (isset($body['status'])) {
             Input::option($body['status'], 'status', Collection::STATUSES);
+        }
+        if (isset($body['episode'])) {
+            Input::integer($body['episode'], 'episode');
         }
         if (array_key_exists('favorite', $body)) {
             Input::flag($body['favorite'], 'favorite');

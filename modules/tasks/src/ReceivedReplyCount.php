@@ -16,7 +16,7 @@ final readonly class ReceivedReplyCount implements TaskCondition
 
     public function definition(): array
     {
-        return ['typeKey' => self::TYPE, 'typeVersion' => 1, 'label' => '收到的回复数',
+        return ['typeKey' => self::TYPE, 'typeVersion' => 1, 'readableProgress' => true, 'label' => '收到的回复数',
             'paramsSchema' => ['type' => 'object', 'properties' => [
                 'replyTo' => ['enum' => ['discussion', 'post'], 'default' => 'discussion'],
                 'minimum' => ActivityCount::minimum('最低收到回复数'),

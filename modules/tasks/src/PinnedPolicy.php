@@ -15,7 +15,7 @@ use Local\Ext\Lua\V2\DecisionRunner;
 use Local\Ext\Lua\V2\Json;
 use Local\Ext\Lua\V2\PolicyTicket;
 
-final readonly class PinnedPolicy implements TaskCondition
+final readonly class PinnedPolicy implements TaskCondition, ConditionSchedule
 {
     public function __construct(private Bindings $bindings, private Library $library,
         private DecisionRunner $runner, private TaskFacts $facts, private CanvasFacts $canvas) {}
@@ -23,16 +23,22 @@ final readonly class PinnedPolicy implements TaskCondition
     public function definition(): array
     {
         $fields = ['bindingKey' => ['type' => 'string', 'maxLength' => 80],
-            'facts' => ['type' => 'array', 'minItems' => 1, 'maxItems' => 8, 'items' => ['type' => 'object']]];
+            'facts' => ['type' => 'array', 'maxItems' => 8, 'items' => ['type' => 'object']]];
 
         return ['typeKey' => 'lua.policy', 'typeVersion' => 2, 'label' => '已发布 Lua 策略与事实',
-            'paramsSchema' => ['type' => 'object', 'properties' => $fields, 'required' => array_keys($fields), 'additionalProperties' => false]];
+            'paramsSchema' => ['type' => 'object', 'properties' => $fields, 'required' => ['bindingKey'], 'additionalProperties' => false]];
+    }
+
+    public function schedule(array $params): array
+    {
+        return ['sources' => DomainCondition::sources(['typeKey' => 'lua.policy', 'params' => $params]),
+            'periodic' => true, 'historical' => false];
     }
 
     public static function declarations(array $params): array
     {
         $keys = [];
-        foreach ($params['facts'] as $fact) {
+        foreach ($params['facts'] ?? [] as $fact) {
             $fact = (array) $fact;
             Input::fields($fact, ['key', 'name', 'version', 'args', 'window'], ['key', 'name', 'version', 'args']);
             $key = Input::text($fact['key'], 'condition/facts/key', 80);
@@ -63,10 +69,10 @@ final readonly class PinnedPolicy implements TaskCondition
         $hook = $mode === 'award' ? 'achievements.check' : 'tasks.check';
         try {
             $binding = $this->bindings->find($params['bindingKey']);
-            $version = $this->library->version($binding->script, (int) $binding->version, 2);
+            $version = $this->library->version($binding->script, (int) $binding->version);
             if ($binding->hook !== $hook || $binding->run_mode !== 'decision'
                 || !in_array($binding->scope, Library::scopes($scope), true)
-                || !isset(Library::decode($version->apis)['policy.fact'])) {
+                || ($sources && !isset(Library::decode($version->apis)['policy.fact']))) {
                 throw new ApiError('invalid_policy_binding');
             }
             $policy = ['binding' => $binding->key, 'hook' => $hook, 'hook_version' => (int) $binding->hook_version,
@@ -120,19 +126,21 @@ final readonly class PinnedPolicy implements TaskCondition
         }
         $facts = $this->evidence($policy, $batch, $subject);
         $public = $facts;
-        $unknown = false;
+        $unknown = null;
         foreach ($public as &$fact) {
             unset($fact['proof']);
-            $unknown = $unknown || $fact['state'] !== 'known';
+            if ($fact['state'] !== 'known') {
+                $unknown = ($fact['reason'] ?? null) === 'history_coverage_unverified' ? 'history_coverage_unverified' : ($unknown ?? 'fact_unavailable');
+            }
         }
         unset($fact);
         $expiry = Library::time(20);
         try {
-            $version = $this->library->version($policy['script'], $policy['version'], 2);
+            $version = $this->library->version($policy['script'], $policy['version']);
             if (!hash_equals($policy['source_digest'], hash('sha256', $this->library->source($version)))) {
                 throw new ApiError('policy_changed');
             }
-            $verdict = $unknown ? ['state' => 'unknown', 'reason' => 'fact_unavailable']
+            $verdict = $unknown !== null ? ['state' => 'unknown', 'reason' => $unknown]
                 : $this->runner->evaluate((object) [...(array) $current, 'script' => $policy['script'],
                     'version' => $policy['version'], 'params' => $policy['params'],
                     'grant_json' => Input::json(['facts' => array_keys($public)])], $batch->actor, $subject, $policy['scope'], [
@@ -169,8 +177,8 @@ final readonly class PinnedPolicy implements TaskCondition
         $facts = [];
         foreach ($policy['sources'] as $key => $source) {
             if (in_array($source['name'], CanvasFacts::NAMES, true)) {
-                $effective = $batch->canvasWindows[$subject] ?? $batch->window;
-                $from = array_filter([$effective['from'], $source['window']['from']]);
+                $effective = $batch->window;
+                $from = array_filter([$effective['from'], $source['window']['from'], $batch->acceptedFrom[$subject] ?? null]);
                 $until = array_filter([$effective['until'], $source['window']['until']]);
                 $window = ['from' => $from ? max($from) : null, 'until' => $until ? min($until) : null];
                 $facts[$key] = $this->canvas->read($source['name'], $batch->actor, [$subject], $source['args']['board_id'],

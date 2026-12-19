@@ -10,8 +10,10 @@ use Illuminate\Database\Query\Builder;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
 
-final readonly class Entitlements implements RefundableProductType, BundleItemProductType
+final readonly class Entitlements implements RefundableProductType, BundleItemProductType, GrantableProductType
 {
+    private array $rightColumns;
+
     public function __construct(private ConnectionInterface $db) {}
 
     public function definition(): array
@@ -40,22 +42,40 @@ final readonly class Entitlements implements RefundableProductType, BundleItemPr
         return $config;
     }
 
-    public function inspectMany(User $buyer, array $selections): array
+    public function inspectMany(User $buyer, array $selections, bool $lock = false): array
     {
+        $rights = [];
+        foreach ($selections as $selection) {
+            $config = $selection['config'];
+            $rights[$selection['selectionKey']] = ['key' => $config['key'], 'variant' => $config['variant']];
+        }
+        $states = $buyer->isGuest() ? [] : $this->rightStates($buyer, $rights, $lock);
         $result = [];
         foreach ($selections as $selection) {
-            $preview = ['label' => $selection['config']['label'], 'days' => $selection['config']['days']];
-            $result[$selection['selectionKey']] = ['available' => true, 'reasonCode' => null, 'evidence' => [],
-                'preview' => $preview, 'fulfillment' => $preview + ['startsAt' => null, 'expiresAt' => null]];
+            $id = $selection['selectionKey'];
+            $owned = $states[$id]['permanent'] ?? false;
+            $days = $selection['config']['days'];
+            $start = $days > 0 ? ($states[$id]['until'] ?? null) : null;
+            $preview = ['label' => $selection['config']['label'], 'days' => $days,
+                'startsAt' => Input::iso($start), 'expiresAt' => Input::iso($start ? self::expiry($start, $days) : null)];
+            $result[$id] = ['available' => !$owned, 'reasonCode' => $owned ? 'entitlement_owned' : null,
+                'evidence' => ['start' => $start], 'preview' => $preview, 'fulfillment' => $preview];
         }
 
         return $result;
     }
 
+    public function grantTerms(array $config): array
+    {
+        return ['key' => $config['key'], 'variant' => $config['variant'], 'days' => $config['days']];
+    }
+
     public function deliver(DeliveryContext $context): array
     {
         $config = $context->snapshot['config'];
-        return $this->grant($context, $config['key'], $config['variant'], $config['label'], $config['days']);
+        $start = $context->snapshot['fulfillment']['startsAt'] ?? null;
+        return $this->grant($context, $config['key'], $config['variant'], $config['label'], $config['days'],
+            $start === null ? null : gmdate('Y-m-d H:i:s', strtotime($start)));
     }
 
     public function inspectBundleItems(User $buyer, array $selections, bool $lock = false): array
@@ -71,13 +91,26 @@ final readonly class Entitlements implements RefundableProductType, BundleItemPr
         return $items;
     }
 
-    public function grant(DeliveryContext $context, string $key, string $variant, string $label, int $days): array
+    private static function expiry(string $start, int $days): ?string
     {
-        $expiry = $days > 0 ? gmdate('Y-m-d H:i:s', strtotime($context->now.' UTC') + $days * 86400) : null;
-        $context->connection->table('ext_shop_entitlements')->insert($this->grantRow($context, 1, $key, $variant, $expiry));
+        return $days > 0 ? gmdate('Y-m-d H:i:s', strtotime($start.' UTC') + $days * 86400) : null;
+    }
+
+    public function grant(DeliveryContext $context, string $key, string $variant, string $label, int $days, ?string $start = null): array
+    {
+        // Each renewal owns its own interval. Refunding a purchase never moves another order's dates.
+        $start = max($start, $context->now);
+        $expiry = self::expiry($start, $days);
+        $context->connection->table('ext_shop_entitlements')->insert($this->grantRow($context, 1, $key, $variant, $expiry, $start));
 
         return ['orderId' => $context->orderId, 'entitlementRef' => $context->orderId,
-            'delivery' => ['label' => $label, 'startsAt' => Input::iso($context->now), 'expiresAt' => Input::iso($expiry)]];
+            'delivery' => ['label' => $label, 'startsAt' => Input::iso($start), 'expiresAt' => Input::iso($expiry)]];
+    }
+
+    public function refundBlocker(DeliveryContext $context, array $receipt): ?string
+    {
+        return ($receipt['entitlementRef'] ?? null) === $context->orderId
+            ? $this->bundleBlocker($context, [1]) : 'delivery_unavailable';
     }
 
     public function revoke(DeliveryContext $context, array $receipt): void
@@ -98,48 +131,70 @@ final readonly class Entitlements implements RefundableProductType, BundleItemPr
             fn ($item) => $this->grantRow($context, $item['itemNo'], $item['key'], $item['variant'], null), $items));
     }
 
-    private function grantRow(DeliveryContext $context, int $itemNo, string $key, string $variant, ?string $expiry): array
+    private function grantRow(DeliveryContext $context, int $itemNo, string $key, string $variant, ?string $expiry, ?string $start = null): array
     {
         return ['order_id' => $context->orderId, 'item_no' => $itemNo, 'user_id' => $context->buyerId,
-            'entitlement_key' => $key, 'variant' => $variant, 'starts_at' => $context->now, 'expires_at' => $expiry];
+            'entitlement_key' => $key, 'variant' => $variant, 'starts_at' => $start ?? $context->now, 'expires_at' => $expiry];
+    }
+
+    private function unrevoked(DeliveryContext $context, array $itemNos): Builder
+    {
+        return $context->connection->table('ext_shop_entitlements')->where('order_id', $context->orderId)
+            ->where('user_id', $context->buyerId)->whereNull('revoked_at')->whereIn('item_no', $itemNos);
+    }
+
+    public function bundleBlocker(DeliveryContext $context, array $itemNos): ?string
+    {
+        return $itemNos && $this->unrevoked($context, $itemNos)->count() === count($itemNos)
+            ? null : 'delivery_unavailable';
     }
 
     /** @param list<int> $itemNos */
     public function revokeBundle(DeliveryContext $context, array $itemNos): void
     {
-        if ($itemNos === [] || $context->connection->table('ext_shop_entitlements')
-            ->where('order_id', $context->orderId)->where('user_id', $context->buyerId)->whereNull('revoked_at')
-            ->whereIn('item_no', $itemNos)->update(['revoked_at' => $context->now]) !== count($itemNos)) {
+        if (!$itemNos || $this->unrevoked($context, $itemNos)->update(['revoked_at' => $context->now]) !== count($itemNos)) {
             throw new ApiError('refund_unavailable');
         }
     }
 
     /**
      * @param array<int|string, array{key: string, variant: string}> $rights
-     * @return array<int|string, array{permanent: bool, temporary: bool, identity: int}>
+     * @return array<int|string, array{permanent: bool, until: ?string, identity: int}>
      */
-    public function bundleStates(User $buyer, array $rights, bool $lock = false): array
+    public function rightStates(User $buyer, array $rights, bool $lock = false): array
     {
         if ($rights === []) {
             return [];
         }
-        [$key, $variant] = $this->bundleColumns();
-        $query = $this->db->query()->fromRaw(
-            "(SELECT ordinal, $key AS entitlement_key, $variant AS variant
-            FROM JSON_TABLE(?, '$[*]' COLUMNS (ordinal FOR ORDINALITY,
-                right_key VARCHAR(96) PATH '$.key', right_variant VARCHAR(96) PATH '$.variant')) AS supplied) AS requested",
-            [Input::json(array_values($rights))]);
-        $query->selectRaw('ordinal, DENSE_RANK() OVER (ORDER BY requested.entitlement_key, requested.variant) AS identity_no');
+        $single = count($rights) === 1 ? reset($rights) : null;
+        $query = $this->db->query();
+        if ($single) {
+            // A single quote needs no derived table or collation lookup.
+            $query->selectRaw('1 AS ordinal, 1 AS identity_no');
+        } else {
+            [$key, $variant] = $this->rightColumns ??= $this->bundleColumns();
+            $query->fromRaw(
+                "(SELECT ordinal, $key AS entitlement_key, $variant AS variant
+                FROM JSON_TABLE(?, '$[*]' COLUMNS (ordinal FOR ORDINALITY,
+                    right_key VARCHAR(96) PATH '$.key', right_variant VARCHAR(96) PATH '$.variant')) AS supplied) AS requested",
+                [Input::json(array_values($rights))]);
+            $query->selectRaw('ordinal, DENSE_RANK() OVER (ORDER BY requested.entitlement_key, requested.variant) AS identity_no');
+        }
         if (!$buyer->isGuest()) {
-            $owned = $this->activeAt(gmdate('Y-m-d H:i:s'))->where('user_id', $buyer->id)
-                ->whereRaw('entitlement_key = requested.entitlement_key AND variant = requested.variant')
-                ->selectRaw('1')->limit(1);
+            $owned = $this->db->table('ext_shop_entitlements')->where('user_id', $buyer->id)->whereNull('revoked_at')->limit(1);
+            if ($single) {
+                $owned->where(['entitlement_key' => $single['key'], 'variant' => $single['variant']]);
+            } else {
+                $owned->whereRaw('entitlement_key = requested.entitlement_key AND variant = requested.variant');
+            }
             if ($lock) {
                 $owned->sharedLock();
             }
-            $permanent = (clone $owned)->whereNull('expires_at');
-            $temporary = $owned->whereNotNull('expires_at');
-            $query->selectRaw("EXISTS ({$permanent->toSql()}) AS has_permanent, EXISTS ({$temporary->toSql()}) AS has_temporary",
+            $now = gmdate('Y-m-d H:i:s');
+            $permanent = (clone $owned)->selectRaw('1')->whereNull('expires_at')->where('starts_at', '<=', $now);
+            // Include already purchased future intervals when calculating the next renewal.
+            $temporary = $owned->select('expires_at')->where('expires_at', '>', $now)->orderByDesc('expires_at');
+            $query->selectRaw("EXISTS ({$permanent->toSql()}) AS has_permanent, ({$temporary->toSql()}) AS valid_until",
                 [...$permanent->getBindings(), ...$temporary->getBindings()]);
         }
 
@@ -147,7 +202,7 @@ final readonly class Entitlements implements RefundableProductType, BundleItemPr
         $ids = array_keys($rights);
         foreach ($query->get() as $row) {
             $states[$ids[(int) $row->ordinal - 1]] = ['identity' => (int) $row->identity_no,
-                'permanent' => (bool) ($row->has_permanent ?? false), 'temporary' => (bool) ($row->has_temporary ?? false)];
+                'permanent' => (bool) ($row->has_permanent ?? false), 'until' => $row->valid_until ?? null];
         }
 
         return $states;
@@ -202,7 +257,7 @@ final readonly class Entitlements implements RefundableProductType, BundleItemPr
             ->groupBy('user_id')->pluck('valid_until', 'user_id')->all();
     }
 
-    private function active(User $user, string $key): Builder
+    public function active(User $user, string $key): Builder
     {
         return $this->activeAt(gmdate('Y-m-d H:i:s'))->where('entitlement_key', $key)->where('user_id', $user->id);
     }

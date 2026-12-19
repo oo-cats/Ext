@@ -6,6 +6,8 @@ namespace Local\Ext\Posts;
 
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
+use Local\Ext\Tasks\PostRechecks;
+use Local\Ext\Tasks\Rechecks;
 use Local\Ext\Common\Api;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
@@ -13,7 +15,7 @@ use Local\Ext\Wallet\Ledger;
 
 final readonly class PostTips
 {
-    public function __construct(private ConnectionInterface $db, private PostActivity $activity, private Ledger $ledger) {}
+    public function __construct(private ConnectionInterface $db, private PostActivity $activity, private Ledger $ledger, private Rechecks $rechecks) {}
 
     public function send(User $actor, string $id, array $input): array
     {
@@ -48,8 +50,19 @@ final readonly class PostTips
             $tips->where('id', $row['id'])->update(['transaction_id' => $row['transaction_id']]);
             $this->activity->storeMetrics($id, ['tip_count' => (int) ($this->activity->metrics($id)->tip_count ?? 0) + 1]);
 
+            $this->rechecks->notify(PostRechecks::SOURCE, PostRechecks::SENT_TIP, (string) $actor->id, Input::iso($row['created_at']), observe: true);
             return [self::receipt((object) $row), true];
         }, 3);
+    }
+
+    public static function targets(User $actor, array $ids): array
+    {
+        return \Flarum\Post\Post::query()->whereVisibleTo($actor)
+            ->join('ext_post_tips as t', 'posts.id', '=', 't.post_id')
+            ->whereIn('t.id', $ids)->whereNull('posts.hidden_at')
+            ->where(static fn ($q) => $q->where('t.sender_id', $actor->id)->orWhere('t.recipient_id', $actor->id))
+            ->get(['t.id as tip_id', 'posts.discussion_id', 'posts.number'])
+            ->mapWithKeys(static fn ($p) => [$p->tip_id => ['discussionId' => (string) $p->discussion_id, 'number' => (int) $p->number]])->all();
     }
 
     private static function receipt(object $row): array

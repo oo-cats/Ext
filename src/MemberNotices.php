@@ -13,6 +13,9 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
 use Local\Ext\Bounties\AwardNotification;
+use Local\Ext\Wiki\ProposalNotice;
+use Local\Ext\Wiki\ProposalQueueNotice;
+use Local\Ext\Wiki\ProposalNotices;
 use Psr\Log\LoggerInterface;
 
 final readonly class MemberNotices
@@ -23,7 +26,13 @@ final readonly class MemberNotices
         'task' => TaskNotice::class,
         'achievement' => AchievementNotice::class,
         'wallet' => WalletNotice::class,
+        'report' => ReportNotice::class,
+        'bountyDue' => \Local\Ext\Bounties\DeadlineNotice::class,
+        'wikiIssue' => \Local\Ext\Wiki\Export\IssueNotice::class,
+        'wikiUpdate' => \Local\Ext\Wiki\LibraryNotice::class,
         'bounty' => AwardNotification::class,
+        ProposalNotices::DIRECT => ProposalNotice::class,
+        ProposalNotices::QUEUE => ProposalQueueNotice::class,
     ];
 
     public function __construct(
@@ -44,6 +53,7 @@ final readonly class MemberNotices
         bool $unread = true,
         ?string $remindAt = null,
         bool $cancelPending = false,
+        bool $replace = false,
     ): void {
         if ($db->transactionLevel() === 0 || !isset(self::BLUEPRINTS[$kind])) {
             throw new \LogicException('Member notices require a supported kind and a business transaction.');
@@ -54,9 +64,8 @@ final readonly class MemberNotices
         $now = gmdate('Y-m-d H:i:s');
         $changes = ['content' => Input::json($content), 'remind_at' => $remindAt];
         if ($create) {
-            $table->insertOrIgnore($identity + $changes + ['unread' => $unread, 'next_run_at' => $unread ? $now : null]);
-
-            return;
+            $inserted = $table->insertOrIgnore($identity + $changes + ['unread' => $unread, 'next_run_at' => $unread ? $now : null]);
+            if ($inserted || !$replace) return;
         }
 
         $row = $table->where($identity)->lockForUpdate()->first();
@@ -70,6 +79,23 @@ final readonly class MemberNotices
             'attempts' => 0,
             'revision' => $row->revision + 1,
         ]);
+    }
+
+    /** Remove a locked queue row and its native alert in the same transaction. */
+    public static function withdraw(ConnectionInterface $db, object $notice): void
+    {
+        if (!$db->transactionLevel()) throw new \LogicException('Notice withdrawal requires a transaction.');
+        if ($notice->notification_id !== null) {
+            $db->table('notifications')->where('id', $notice->notification_id)
+                ->where('user_id', $notice->user_id)->where('subject_id', $notice->id)
+                ->where('type', self::BLUEPRINTS[$notice->kind]::getType())->delete();
+            $db->afterCommit(static function () use ($notice): void {
+                $cache = resolve('cache.store');
+                $cache->forget("user.{$notice->user_id}.unread_notification_count");
+                $cache->forget("user.{$notice->user_id}.new_notification_count");
+            });
+        }
+        $db->table(self::TABLE)->where('id', $notice->id)->delete();
     }
 
     public function work(int $limit): int
@@ -112,18 +138,43 @@ final readonly class MemberNotices
         $blueprintClass = self::BLUEPRINTS[$notice->kind];
         $type = $blueprintClass::getType();
         $recipient = User::query()->find($notice->user_id);
+        if ($notice->kind === 'bountyDue' && (!$recipient || !\Local\Ext\Bounties\Bounties::deadlineVisible($recipient, $notice->notice_key))) {
+            self::withdraw($this->db, $notice);
+            return null;
+        }
+        if ($notice->kind === 'wikiIssue' && (!$recipient || !\Local\Ext\Wiki\Export\IssueNotice::allowed($recipient,Input::decode($notice->content)))) {
+            self::withdraw($this->db,$notice);
+            return null;
+        }
+        $review = in_array($notice->kind, [ProposalNotices::DIRECT, ProposalNotices::QUEUE, 'wikiUpdate'], true);
+        if ($review && (!$recipient?->shouldAlert($type)
+            || !MemberNotice::query()->whereKey($notice->id)->whereVisibleTo($recipient)->exists())) {
+            self::withdraw($this->db, $notice);
+            return null;
+        }
         $shouldAlert = $notice->unread && $recipient?->shouldAlert($type);
         $notifications = $this->db->table('notifications')->where('user_id', $notice->user_id);
 
         if ($notice->notification_id !== null) {
+            $notifications->where('id', $notice->notification_id)->where('is_deleted', false);
+            if ($review) {
+                $current = $notifications->where('type', $type)->where('subject_id', $notice->id)
+                    ->lockForUpdate()->first(['read_at']);
+                if (!$current) return null;
+                $shouldAlert = $shouldAlert && $current->read_at !== null;
+            }
             $changes = ['data' => $notice->content];
             if ($shouldAlert) {
                 $changes += ['read_at' => null, 'created_at' => Carbon::now()->toDateTimeString()];
             }
-            $updated = $notifications->where('id', $notice->notification_id)->where('is_deleted', false)
-                ->update($changes);
+            $updated = $notifications->update($changes);
             if ($shouldAlert && $updated) {
                 $this->refreshCountsAfterCommit($recipient->id);
+                if ($review) {
+                    $subject = (new MemberNotice())->forceFill(['id' => $notice->id]);
+                    $blueprint = new $blueprintClass($subject, Input::decode($notice->content));
+                    $this->db->afterCommit(fn () => $this->events->dispatch(new Sent($blueprint, [$recipient])));
+                }
             }
 
             return (int) $notice->notification_id;

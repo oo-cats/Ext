@@ -184,7 +184,7 @@
 
     send(path, method = 'GET', body) {
       return app.request({
-        url: app.forum.attribute('apiUrl') + '/ext/lua/v2' + path,
+        url: app.forum.attribute('apiUrl') + '/ext/lua' + path,
         method,
         body,
         background: true,
@@ -418,7 +418,7 @@
           }, archiveStates)),
         ]),
         this.loaded('scripts', '脚本', ({ items }) => [
-          items.length ? rowList(items.map(script => row(script.key, titleOf(script), script.key,
+          items.length ? rowList(items.map(script => row(script.key, titleOf(script), script.key === titleOf(script) ? null : script.key,
             this.command('打开', () => this.editScript(script.key), { progress: '正在读取脚本…' }))))
             : emptyView(query ? '没有匹配的脚本。' : this.scriptFilter === 'archived' ? '还没有归档脚本。' : '还没有脚本。'),
           !items.some(script => script.key === query) && /^[a-z][a-z0-9_.-]{0,79}$/.test(query)

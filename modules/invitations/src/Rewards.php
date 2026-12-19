@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace Local\Ext\Invitations;
 
 use Flarum\User\Guest;
+use Flarum\User\User;
+use Local\Ext\Common\Operations;
 use Illuminate\Database\ConnectionInterface;
+use Local\Ext\Tasks\PostRechecks;
+use Local\Ext\Tasks\Rechecks;
 use Illuminate\Database\QueryException;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
@@ -14,7 +18,7 @@ use Local\Ext\Wallet\Ledger;
 
 final readonly class Rewards
 {
-    public function __construct(private ConnectionInterface $db, private Ledger $ledger) {}
+    public function __construct(private ConnectionInterface $db, private Ledger $ledger, private Rechecks $rechecks) {}
 
     public function work(int $limit): array
     {
@@ -82,9 +86,13 @@ final readonly class Rewards
                 return ['deferred', null];
             }
             $pending = $row->reward_status === 'waiting';
-            $changes = ['confirmed_at' => $now, 'reward_status' => $pending ? 'pending' : 'none',
+            $confirmed = $row->activated_at ?? $now;
+            $changes = ['confirmed_at' => $confirmed, 'reward_status' => $pending ? 'pending' : 'none',
                 'next_run_at' => $pending ? $now : null, 'attempts' => 0, 'last_error' => null];
             $query->update($changes);
+            if ($row->activated_at === null && $row->inviter_id !== null) {
+                $this->rechecks->notify(PostRechecks::SOURCE, PostRechecks::INVITE_CONFIRMED, (string) $row->inviter_id, Input::iso($confirmed), observe: $confirmed === $now);
+            }
 
             return ['confirmed', $pending ? (object) array_replace((array) $row, $changes) : null];
         }, 3);
@@ -142,9 +150,9 @@ final readonly class Rewards
         return $updated ? ($scheduled ? 'deferred' : 'blocked') : null;
     }
 
-    public function retry(string $id): array
+    public function retry(User $actor, string $id): array
     {
-        return $this->db->transaction(function () use ($id): array {
+        return $this->db->transaction(function () use ($actor, $id): array {
             $query = $this->db->table('ext_invitations')->where('id', $id);
             $row = (clone $query)->lockForUpdate()->first(['reward_status', 'next_run_at']);
             if ($row === null) {
@@ -154,6 +162,7 @@ final readonly class Rewards
                 $row->reward_status = 'pending';
                 $row->next_run_at = gmdate('Y-m-d H:i:s');
                 $query->update(['reward_status' => $row->reward_status, 'next_run_at' => $row->next_run_at, 'attempts' => 0]);
+                Operations::record($this->db, $actor, 'invitations.retry', 'invitations.retry', 'invitation', $id);
             } elseif (!in_array($row->reward_status, ['pending', 'paid'], true)) {
                 throw new ApiError('reward_retry_unavailable', 409);
             }

@@ -8,6 +8,34 @@ use Local\Ext\Common\Input;
 
 final class Registry extends \Local\Ext\Common\Registry
 {
+    public function schedule(array $binding): array
+    {
+        $params = (array) $binding['params'];
+        if ($binding['typeKey'] === 'conditions.combine') {
+            $sources = [];
+            $periodic = false;
+            $historical = true;
+            foreach ($params['conditions'] as $child) {
+                $plan = $this->schedule((array) $child);
+                foreach ($plan['sources'] as [$kind, $id]) {
+                    $sources[$kind.':'.$id] = [$kind, $id];
+                }
+                $periodic = $periodic || $plan['periodic'];
+                $historical = $historical && $plan['historical'];
+            }
+            return ['sources' => array_values($sources), 'periodic' => $periodic, 'historical' => $historical];
+        }
+        $provider = $this->find('conditions', $binding['typeKey'], $binding['typeVersion'])['provider'] ?? null;
+        $plan = $provider instanceof ConditionSchedule
+            ? $provider->schedule($params)
+            : ['sources' => [], 'periodic' => true, 'historical' => false];
+        foreach (PostRechecks::sources($binding) as $source) {
+            $plan['sources'][] = [PostRechecks::SOURCE, $source];
+        }
+
+        return $plan;
+    }
+
     public function normalize(string $kind, array $binding): array
     {
         Input::fields($binding, ['typeKey', 'typeVersion', 'params'], ['typeKey', 'typeVersion', 'params']);

@@ -1,0 +1,20 @@
+.ExtRevisionPanel-heading, .ExtRevisionPanel-filter { display: flex; flex-wrap: wrap; gap: .5rem .75rem; }
+.ExtRevisionPanel-heading { align-items: center; justify-content: space-between; }
+.ExtRevisionPanel-heading h2 { margin: 0; }
+.ExtRevisionPanel-filter { align-items: end; margin-block: 1rem; }
+.ExtRevisionPanel-filter label { margin: 0; min-width: 0; max-width: 100%; }
+.ExtRevisionPanel-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(45%);
+  align-items: baseline;
+  gap: .25rem .75rem;
+  padding-block: .4rem;
+  border-bottom: 1px solid var(--control-bg);
+}
+.ExtRevisionPanel-row > .Button {
+  justify-self: start; min-width: 0; max-width: 100%;
+  white-space: normal; overflow-wrap: anywhere; text-align: start;
+}
+.ExtRevisionPanel-row time { color: var(--muted-color); text-align: end; font-size: .875em; }
+.ExtRevisionPanel-detail { grid-column: ~"1 / -1"; min-width: 0; }
+.ExtRevisionPanel-detail pre { max-height: 25rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -1,0 +1,52 @@
+.ExtPaste-preference {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  margin: .75rem 0;
+  color: var(--muted-color);
+  font-size: .9em;
+  font-weight: normal;
+}
+.ExtPaste-preference .FormControl { width: auto; max-width: 55%; }
+.ExtPaste:empty { display: none; }
+.ExtPaste {
+  position: absolute;
+  bottom: .25rem;
+  inset-inline: .5rem;
+  z-index: 2;
+  max-height: ~'min(6.5rem, 50%)';
+  overflow-y: auto;
+  border-radius: var(--border-radius);
+  background: var(--control-bg);
+  color: var(--control-color);
+  font-size: .9em;
+  box-shadow: 0 1px 4px fade(#000, 12%);
+}
+.ExtPaste-item {
+  display: flex;
+  gap: .1rem .5rem;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-inline: .6rem;
+}
+.ExtPaste-item > span { overflow-wrap: anywhere; }
+.ExtPaste-name {
+  flex: 1 0 5rem;
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ExtPaste-thumbnail { width: 34px; height: 34px; border-radius: 4px; object-fit: contain; }
+#composer .ExtWriting-active > .ExtPaste { inset-inline: var(--nav) var(--read); }
+#composer .ExtWriting-active:has(> .ExtPaste:not(:empty)) .cm-scroller { padding-bottom: 4rem; }
+.ExtPaste-item .Button { padding: .25rem; min-height: 2.25rem; }
+.TextEditor-editorContainer:has(> .ExtPaste:not(:empty)) .cm-scroller {
+  padding-bottom: 2.75rem;
+  scroll-padding-bottom: 2.75rem;
+}
+
+.TextEditor-editorContainer:has(> .ExtPaste > :nth-child(2)) .cm-scroller {
+  padding-bottom: 5rem;
+  scroll-padding-bottom: 5rem;
+}

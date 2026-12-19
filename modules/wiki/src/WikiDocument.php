@@ -7,27 +7,16 @@ namespace Local\Ext\Wiki;
 use Flarum\Discussion\Discussion;
 use Flarum\User\User;
 use Local\Ext\Common\Input;
-use Local\Ext\Posts\Documents\CompletionProvider;
 use Local\Ext\Posts\Documents\Document;
+use Local\Ext\Posts\Documents\GuardsCreation;
 use Local\Ext\Posts\Documents\TemplateDocument;
 use s9e\TextFormatter\Utils;
 
-final readonly class WikiDocument implements Document, CompletionProvider, TemplateDocument
+final readonly class WikiDocument implements Document, GuardsCreation, TemplateDocument
 {
     public const TYPE = 'wiki';
 
     public function __construct(private WikiWrites $writes) {}
-
-    public static function completionMarkers(array $type): array
-    {
-        $components = $type['components'];
-        $markers = array_keys($components);
-        if (isset($components['infobox'])) {
-            $markers[] = 'infobox|image=off';
-        }
-
-        return $markers;
-    }
 
     public function templateContent(string $source, array $definition): array
     {
@@ -54,10 +43,14 @@ final readonly class WikiDocument implements Document, CompletionProvider, Templ
         }
     }
 
-    public function prepare(Discussion $discussion, array $type): void {}
+    public function assertCreating(): void
+    {
+        $this->writes->assertCreating();
+    }
 
     public function save(Discussion $discussion, User $actor, array $fields, array $type, array $templateMedia = []): void
     {
-        $this->writes->initialize($discussion, $actor, $fields, $templateMedia['image'] ?? []);
+        if ($fields !== []) Input::bad('extDocumentFields');
+        $this->writes->initialize($discussion, $actor, $templateMedia['image'] ?? []);
     }
 }

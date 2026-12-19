@@ -12,6 +12,7 @@ use Flarum\Api\Schema;
 use Flarum\Extend;
 use Flarum\Extension\Extension;
 use Illuminate\Contracts\Container\Container;
+use Local\Ext\Wiki\BylineFields;
 use Local\Ext\Wiki\Markup;
 use Local\Ext\Wiki\WikiPost;
 use Local\Ext\Wiki\WikiWrites;
@@ -24,7 +25,18 @@ final class NativeWiki implements Extend\ExtenderInterface
             ->endpoint('update', static fn (Endpoint $endpoint) => $container->make(WikiWrites::class)->wrap($endpoint, 'discussion'))
             ->extend($container, $extension);
         (new Extend\ApiResource(PostResource::class))
+            ->field('contentHtml', static fn (Schema\Str $field) => $field->serialize(
+                static function (string $html, Context $context) use ($container): string {
+                    $post = $context->model;
+                    if ($post->number !== 1 || $post->renderFailed) return $html;
+                    return $container->make(BylineFields::class)->decorate($post, $html);
+                }
+            ))
             ->fields(static fn () => [
+                Schema\Arr::make('extBibliography')->visible(WikiPost::isCollaborativePost(...))
+                    ->get(static fn ($post) => $container->make(BylineFields::class)->bibliography($post)),
+                Schema\Arr::make('extWikiBylines')->visible(WikiPost::isCollaborativePost(...))
+                    ->get(static fn ($post) => BylineFields::expose($container->make(BylineFields::class)->read($post))),
                 Schema\Integer::make('extWikiExpectedRevision')->writableOnUpdate()->visible(false)->set(static function (): void {}),
             ])
             ->endpoint('create', self::firstPost(...))

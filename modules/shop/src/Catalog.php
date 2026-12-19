@@ -6,6 +6,7 @@ namespace Local\Ext\Shop;
 
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\Query\Builder;
 use Local\Ext\Common\Api;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
@@ -14,6 +15,15 @@ use Local\Ext\Wallet\Ledger;
 final readonly class Catalog
 {
     public function __construct(private ConnectionInterface $db, private Registry $registry, private Ledger $ledger) {}
+
+    public static function searchProducts(Builder $products, mixed $term): void
+    {
+        if (($name = trim(Input::text($term, 'q', 100, true))) !== '') {
+            $column = $products->getGrammar()->wrap('details->name');
+            $pattern = '%'.strtr($name, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $products->whereRaw("LOWER($column) LIKE LOWER(?) ESCAPE '!'", [$pattern]);
+        }
+    }
 
     public function product(string $id, bool $lock = false): object
     {

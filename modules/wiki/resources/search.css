@@ -1,0 +1,25 @@
+.ExtDocumentSearch { max-width: 930px; padding-block: 1.5rem 3rem; overflow-wrap: anywhere; }
+.ExtDocumentSearch .ExtPage-heading, .ExtDocumentSearch-line, .ExtDocumentSearch-title {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .6rem;
+}
+.ExtDocumentSearch .ExtPage-heading { justify-content: space-between; }
+.ExtDocumentSearch .ExtPage-heading h1 { margin: 0; font-size: 1.6rem; }
+.ExtDocumentSearch-line { margin-block: .75rem; }
+.ExtDocumentSearch-line .FormControl { flex: 1 1 9rem; min-width: 0; max-width: 100%; }
+.ExtDocumentSearch-line input.FormControl { flex-basis: 12rem; }
+.ExtDocumentSearch-query { flex-wrap: nowrap; }
+.ExtDocumentSearch-query .Button { flex: none; }
+.ExtDocumentSearch-tags .Button { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.ExtDocumentSearch-form, .ExtDocumentSearch-results li { padding-block: .5rem; }
+.ExtDocumentSearch-results { list-style: none; padding: 0; }
+.ExtDocumentSearch-results li { border-top: 1px solid var(--control-bg); }
+.ExtDocumentSearch-title > a { font-weight: 600; font-size: 1.1rem; }
+.ExtDocumentSearch-title .Button { margin-inline-start: auto; }
+.ExtDocumentSearch-title small, .ExtDocumentSearch-version { color: var(--muted-color); }
+.ExtDocumentSearch-results p { margin: .35rem 0; line-height: 1.6; white-space: normal; }
+.ExtDocumentSearch-results p a { color: var(--text-color); }
+.ExtDocumentSearch-results mark { background: rgba(255, 194, 60, .28); color: inherit; border-radius: .2em; }
+@media(max-width: 600px) {
+  .ExtDocumentSearch-line .Button, .ExtDocumentSearch-line .FormControl { min-height: 44px; }
+  .ExtDocumentSearch-title > a { flex: 1 1 100%; }
+}

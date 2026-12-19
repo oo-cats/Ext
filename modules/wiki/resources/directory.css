@@ -1,15 +1,31 @@
-.ExtWiki-page .ExtWiki-search { display: block; margin-bottom: .65rem; }
+.ExtWiki-search {
+  display: flex;
+  gap: .5rem;
+  margin-bottom: 1rem;
+  align-items: center;
+}
+.ExtWiki-search > select.FormControl { flex: none; width: auto; max-width: 40%; }
+.ExtWiki-search > input.FormControl { flex: 1; min-width: 0; }
+.ExtWiki-search > .Button { flex: none; align-self: stretch; height: auto; min-width: 2.5rem; }
+.ExtWiki-headingActions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.ExtWiki-panel .ExtWiki-facts { grid-template-columns: fit-content(38%) minmax(0, 1fr); overflow-wrap: anywhere; }
 .ExtWiki-choiceRow, .ExtWiki-directoryTags, .ExtWiki-importActions, .ExtWiki-importQuery {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: .45rem;
 }
-.ExtWiki-choiceRow .ExtWiki-filterLabel { margin: 0 .35rem 0 0; }
-.ExtWiki-page > :is(.ExtWiki-choiceRow, .ExtWiki-categoryField) + .ExtWiki-tagBrowse { margin-block-start: .625rem; }
+.ExtWiki-filterRow { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .8rem; }
+.ExtWiki-filterRow > .ExtWiki-filterLabel { display: flex; align-items: center; min-height: 2.25rem; margin: 0; }
+.ExtWiki-page > :is(.ExtWiki-filterRow, .ExtWiki-categoryField) + .ExtWiki-tagBrowse { margin-block-start: .625rem; }
 .ExtWiki-choicePanel { display: grid; justify-items: start; gap: .65rem; margin: .65rem 0; }
 .ExtWiki-choicePanel .FormControl { width: 100%; max-width: 24rem; }
-.ExtWiki-directoryTags { margin-inline-start: auto; }
+.ExtWiki-page .ExtWiki-directory li {
+  display: grid;
+  grid-template-columns: minmax(0, 7.5rem) minmax(0, 1fr) fit-content(38%);
+  align-items: center;
+}
+.ExtWiki-directoryTags { justify-content: flex-end; min-width: 0; }
 .ExtWiki-page .ExtWiki-tagChip, .ExtWiki-import .ExtWiki-tagChip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .ExtWiki-directoryTags .ExtWiki-tagChip:disabled { opacity: .8; }
 .ExtWiki-import .Modal-body { display: grid; gap: 1rem; }
@@ -24,42 +40,227 @@
 .ExtWiki-importFacts h4 { margin: 0 0 .35rem; }
 .ExtWiki-importFacts ul { padding-inline-start: 1.25rem; }
 .ExtWiki-import .ExtWiki-tagChip[aria-pressed=true] { background: var(--primary-color); color: var(--body-bg); }
-.ExtWiki-editorAction { padding-inline: .45rem; }
-.ExtWiki-importLabelShort { display: none; }
 @media (max-width: 767px) {
-  .ExtWiki-importLabel { display: none; }
-  .ExtWiki-importLabelShort { display: inline; }
-  .ExtWiki-directoryTags { margin-inline-start: 0; flex-basis: 100%; }
+  .ExtWiki-search { gap: .35rem; }
+  .ExtWiki-search > .FormControl { min-height: 40px; padding-inline: .5rem; }
+  .ExtWiki-search > .Button { min-width: 40px; }
+  .ExtWiki-page .ExtWiki-directory li { grid-template-columns: minmax(0, 5.5rem) minmax(0, 1fr); }
+  .ExtWiki-directoryTags { grid-column: 2; justify-content: flex-start; }
   .ExtWiki-import .Button, .ExtWiki-page .ExtWiki-choiceRow button { min-height: 36px; }
 }
 .ExtWiki-collection {
+  container: ext-collection / inline-size;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .55rem .85rem;
+  margin-block: 1rem;
+  padding: .7rem 1rem;
+  border: 1px solid var(--ext-line, var(--control-bg));
+  border-radius: .75rem;
+  line-height: 1.4;
+}
+.ExtWiki-collection-label, .ExtWiki-collection-favorite {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  font-size: .9rem;
+  font-weight: 600;
+}
+.ExtWiki-collection-privacy { color: var(--muted-color); font-size: .75rem; }
+.ExtWiki-collection-status {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 3px;
+  background: var(--ext-soft, var(--control-bg));
+  border-radius: .65rem;
+}
+.ExtWiki-collection-choice {
+  appearance: none;
+  background: transparent;
+  color: var(--ext-muted, var(--muted-color));
+  border: 0;
+  border-radius: .5rem;
+  min-height: 2.1rem;
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 500;
+  padding: 0;
+  cursor: pointer;
+}
+.ExtWiki-collection-choice:hover { color: var(--text-color); }
+.ExtWiki-collection-choice[aria-pressed="true"] {
+  color: var(--ext-accent, var(--primary-color));
+  background: var(--ext-panel, var(--body-bg));
+  box-shadow: 0 1px 4px #15284b1a;
+  font-weight: 700;
+}
+.ExtWiki-collection .ExtWiki-collection-favorite {
+  margin-inline-start: auto;
+  background: transparent;
+  padding-inline: .45rem;
+}
+.ExtWiki-collection-favorite[aria-pressed="true"] { color: var(--ext-accent, var(--primary-color)); }
+.ExtWiki-collection .ExtWiki-collection-login { margin-inline-start: auto; padding-inline: .45rem; }
+.ExtWiki-collection [aria-disabled="true"] { cursor: wait; }
+.ExtWiki-collection-note { color: var(--muted-color); font-size: .9rem; }
+.ExtWiki-collection button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
+@container ext-collection (max-width: 31rem) {
+  .ExtWiki-collection-status { order: 1; flex-basis: 100%; }
+  .ExtWiki-collection-choice { min-height: 2.65rem; }
+  .ExtWiki-collection .Button { min-height: 2.5rem; }
+}
+
+.ExtWiki-reviews { padding-bottom: 2rem; }
+.ExtWiki-reviewHeading, .ExtWiki-reviewTools, .ExtWiki-reviewTabs, .ExtWiki-reviewTags { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.ExtWiki-reviewHeading { justify-content: space-between; margin: 1rem 0; }
+.ExtWiki-reviewHeading h1 { font-size: 1.6rem; overflow-wrap: anywhere; margin: 0; }
+.ExtWiki-reviewTools { margin-block: .75rem; }
+.ExtWiki-reviewTabs { gap: .25rem; border-bottom: 1px solid var(--control-bg); }
+.ExtWiki-reviewTabs > .Button { background: transparent; border-radius: 0; }
+.ExtWiki-reviewTabs > .Button[aria-pressed=true] { box-shadow: inset 0 -2px var(--primary-color); color: var(--text-color); font-weight: 600; }
+.ExtWiki-reviewStatus, .ExtWiki-reviewList :is(small, time) { color: var(--muted-color); }
+.ExtWiki-reviewList { list-style: none; padding: 0; }
+.ExtWiki-reviewList li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(45%);
+  align-items: baseline;
+  gap: .25rem .75rem;
+  border-bottom: 1px solid var(--control-bg);
+  padding-block: .4rem;
+}
+.ExtWiki-reviewList li > :first-child { justify-self: start; max-width: 100%; }
+.ExtWiki-reviewList li > p { grid-column: ~"1 / -1"; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ExtWiki-reviewList li .Button { min-width: 0; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.ExtWiki-reviewList :is(small, time) { text-align: end; font-size: .875em; overflow-wrap: anywhere; }
+.ExtWiki-reviewPreview { margin-block: 1rem; overflow-wrap: anywhere; }
+
+.ExtWiki-history { list-style: none; padding: 0; }
+.ExtWiki-history > li { border-bottom: 1px solid var(--control-bg); scroll-margin-top: calc(var(--header-height) + .5rem); }
+.ExtWiki-historyDetail { padding: .75rem .75rem 0; }
+.ExtWiki-historyPreview { max-height: 45vh; overflow: auto; overflow-wrap: anywhere; }
+.ExtWiki-historyPreview > pre { margin: .5rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ExtWiki-historyPreview .ExtRevisionDiff { margin: 0; }
+@media (max-width: 640px) {
+  .ExtWiki-historyDetail { padding-inline: .25rem; }
+  .ExtWiki-historyDetail .Button { min-height: 40px; }
+}
+
+.ExtWiki-reviews { max-width: 68rem; overflow-wrap: anywhere; }
+.ExtWiki-reviews :is(.Button, .FormControl) { max-width: 100%; min-width: 0; }
+.ExtWiki-reviews .Button { white-space: normal; }
+.ExtWiki-reviews :is(.ExtWiki-reviewTabs, .ExtWiki-reviewTools) select.FormControl { width: auto; }
+.ExtWiki-reviews .ExtWiki-reviewTabs select.FormControl { margin: .25rem 0 .25rem auto; }
+.ExtWiki-reviews :is(.ExtWiki-reviewHeading, .ExtWiki-reviewTabs, .ExtWiki-reviewTools) > * { min-width: 0; }
+.ExtWiki-reviews .ExtWiki-reviewHeading h1 { font-size: 1.45rem; }
+.ExtWiki-reviews time, .ExtWiki-reviews small { color: var(--muted-color); }
+.ExtWiki-reviewActions { border-top: 1px solid var(--control-bg); padding-top: .75rem; }
+.ExtWiki-reviewCard {
+  background: var(--body-bg);
+  border: 1px solid var(--control-bg);
+  border-radius: var(--border-radius);
+  margin-block: 1rem;
+  padding: 1rem;
+}
+.ExtWiki-reviewCard > :last-child { margin-bottom: 0; }
+.ExtWiki-confirmCredit { display: flex; gap: .75rem; align-items: baseline; margin-block: 1rem; cursor: pointer; }
+.ExtWiki-confirmCredit span { white-space: pre-wrap; }
+.ExtWiki-reviews input[type=checkbox] { flex: none; width: 1rem; height: 1rem; }
+.ExtWiki-proposals, .ExtWiki-events, .ExtWiki-changeIndex ul { list-style: none; padding: 0; }
+.ExtWiki-reviewEmpty {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: .5rem .75rem;
-  margin-block: .75rem;
-  padding: .625rem .75rem;
-  border: 1px solid var(--control-bg);
-  border-radius: var(--border-radius, .375rem);
+  justify-content: center;
+  gap: .25rem .75rem;
+  color: var(--muted-color);
+  text-align: center;
+  padding-block: 3rem;
 }
-.ExtWiki-collection-status {
+.ExtWiki-reviewEmpty > .Button {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: .5rem;
-  margin: 0;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0;
+  font: inherit;
 }
-.ExtWiki-collection-status .FormControl { appearance: auto; width: auto; min-width: 6.75rem; max-width: 100%; }
-.ExtWiki-collection-favorite { display: inline-flex; align-items: center; gap: .45rem; }
-.ExtWiki-collection-favorite[aria-pressed="true"] { color: var(--primary-color); }
-.ExtWiki-collection [aria-disabled="true"] { opacity: .65; cursor: wait; }
-.ExtWiki-collection-note, .ExtWiki-collection-privacy { color: var(--muted-color); font-size: .9em; }
-.ExtWiki-collection :is(.Button, .FormControl):focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.ExtWiki-inboxTabs > .Button { display: inline-flex; justify-content: center; align-items: center; min-height: 44px; }
+.ExtWiki-reviews .ExtWiki-inboxTabs select.FormControl {
+  text-align: center;
+  text-align-last: center;
+  padding-inline: .6rem;
+  min-width: 7em;
+  margin-block: 0;
+}
+.ExtWiki-proposals > li { border-bottom: 1px solid var(--control-bg); }
+.ExtWiki-proposals > li > a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(38%);
+  gap: .35rem 1rem;
+  align-items: baseline;
+  color: var(--text-color);
+  padding: 1rem .75rem;
+  border-radius: var(--border-radius);
+  scroll-margin-block-start: calc(var(--header-height) + .5rem);
+}
+.ExtWiki-proposals > li > a:is(:hover, :focus-visible) { background: var(--control-bg); text-decoration: none; }
+.ExtWiki-proposals > li > a strong { font-size: 1.075em; }
+.ExtWiki-proposals > li > a small { grid-column: ~"1 / -1"; }
+.ExtWiki-proposals .ExtWiki-reviewStatus { font-weight: 500; }
+.ExtWiki-proposals [data-status=open] { color: var(--link-color); font-weight: 600; }
+.ExtWiki-proposals [data-status=merged] { color: var(--text-color); }
+.ExtWiki-events li { border-bottom: 1px solid var(--control-bg); padding: .5rem .75rem; }
+.ExtWiki-events li:focus { background: var(--control-bg); }
+.ExtWiki-events p { white-space: pre-wrap; }
+.ExtWiki-events .ExtWiki-reviewHeading { margin-block: .5rem; }
+.ExtWiki-events blockquote { padding: .4rem .75rem; color: var(--muted-color); }
+.ExtWiki-reviews :is(.ExtWiki-events li, #ext-review-note, #ext-review-conflict) { scroll-margin-top: calc(var(--header-height) + 1rem); }
+.ExtWiki-reviewCard textarea { resize: vertical; min-height: 5rem; }
+.ExtWiki-changeGrid { margin-block: 1rem; }
+.ExtWiki-changeGrid.hasChanges { display: grid; grid-template-columns: minmax(11rem, 24%) minmax(0, 1fr); gap: 1.25rem; }
+.ExtWiki-changeBody .ExtRevisionDiff { margin-top: 0; }
+.ExtWiki-changeIndex { max-height: 60vh; overflow: auto; }
+.ExtWiki-changeIndex li { padding-block: .6rem; border-bottom: 1px solid var(--control-bg); }
+.ExtWiki-changeIndex p { margin: .3rem 0; }
+.ExtWiki-changeIndex .Button--link { padding: .15rem 0; }
+.ExtWiki-conflictGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin-block: 1rem; }
+.ExtWiki-conflictGrid pre { max-height: 40vh; overflow: auto; white-space: pre-wrap; }
+.ExtWiki-historyRow { display: flex; align-items: center; gap: .6rem; }
+.ExtWiki-historyRow > .ExtRevision-toggle { min-width: 0; flex: 1; }
 @media (max-width: 767px) {
-  .ExtWiki-collection :is(.Button, .FormControl) { min-block-size: 44px; }
-  .ExtWiki-collection-privacy { flex-basis: 100%; }
+  .ExtWiki-reviews .Button { min-height: 40px; }
+  .ExtWiki-reviewTabs .Button { padding-inline: .625rem; }
+  .ExtWiki-reviewCard { padding: .75rem; }
+  .ExtWiki-proposals > li > a { gap: .5rem; padding-inline: .3rem; }
+  .ExtWiki-changeGrid.hasChanges, .ExtWiki-conflictGrid { grid-template-columns: minmax(0, 1fr); }
+  .ExtWiki-changeIndex { max-height: 12rem; }
+  .ExtWiki-changeIndex ul { display: flex; gap: .75rem; overflow-x: auto; }
+  .ExtWiki-changeIndex li { flex: 0 0 13rem; }
+  .ExtWiki-changeIndex p { max-height: 3em; overflow: hidden; }
+  .ExtWiki-reviewActions { padding-bottom: env(safe-area-inset-bottom); }
 }
-@media (max-width: 360px) {
-  .ExtWiki-collection { align-items: flex-end; }
-  .ExtWiki-collection-status { display: grid; gap: .25rem; }
+
+
+.ExtWiki-entryTabs {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .4rem 1rem;
+  margin: .9rem auto 0; font-size: .92rem;
+}
+.ExtWiki-entryTabs > :is(a, span) {
+  padding: .5rem .15rem; color: inherit; font-weight: 500;
+}
+.ExtWiki-entryTabs > [aria-current] { box-shadow: inset 0 -2px currentColor; }
+.ExtWiki-entryTabs > a:hover { text-decoration: underline; }
+.ExtWiki-count {
+  display: inline-block; border-radius: 1rem; margin-inline-start: .35rem; padding: 0 .45rem;
+  color: var(--control-color); background: var(--control-bg); font-size: .85em; line-height: 1.5;
+}
+.ExtWiki-todo { margin-left: .35rem; font-size: .85em; }
+.ExtWiki-composer .item-ext-review-summary { min-width: 0; max-width: 18rem; flex: 1 1 9rem; }
+.ExtWiki-composer .ExtWiki-summary { width: 100%; min-width: 0; font-size: .9rem; }
+@media (max-width: 600px) {
+  .ExtWiki-entryTabs { gap: .35rem .65rem; font-size: .9rem; }
+  .ExtWiki-entryTabs .ExtWiki-wideLabel { display: none; }
+  .ExtWiki-entryTabs .Button { padding-inline: .7rem; }
 }

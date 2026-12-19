@@ -16,12 +16,6 @@ use Local\Ext\Posts\SentTipCount;
 
 final readonly class ConditionPresentation
 {
-    private const READABLE_PROGRESS = [
-        PostCount::TYPE, RegistrationDays::TYPE, ReceivedReplyCount::TYPE, ReceivedLikeCount::TYPE,
-        SentTipCount::TYPE, GraduatedCount::TYPE, 'posts.reply_count', 'invitation.confirmed_count',
-        'tasks.completed_periods', 'achievements.has_award',
-    ];
-
     public function __construct(private Registry $registry, private ExtensionManager $extensions,
         private TaskDefinitions $definitions) {}
 
@@ -39,10 +33,14 @@ final readonly class ConditionPresentation
             PostCount::TYPE => '发布至少 '.$threshold.' '.match ($params['metric'] ?? 'all') {
                 'first' => '篇主题首帖', 'replies' => '条回复', default => '篇帖子（首帖和回复）',
             },
-            'posts.reply_count' => '发布至少 '.$threshold.' 条公开回复（含嵌套）',
+            'wiki.fields_edited' => '编辑指定 Wiki 条目的资料至少 '.$threshold.' 次',
+            'wiki.body_merged' => '指定 Wiki 条目的正文修订获合并至少 '.$threshold.' 次',
+            'wiki.contributed' => '在指定 Wiki 条目贡献至少 '.$threshold.' 次',
+            'canvas.artwork_count', 'canvas.danmaku_count' => \Local\Ext\Canvas\CanvasCondition::summary($binding['typeKey'], $params),
             RegistrationDays::TYPE => $threshold === 0 ? '完成注册' : '注册满 '.$threshold.' 个自然日',
             ReceivedReplyCount::TYPE => '收到至少 '.$threshold.' 条'.(($params['replyTo'] ?? null) === 'post' ? '楼层回复' : '主题回复'),
-            ReceivedLikeCount::TYPE => '自己的帖子收到至少 '.$threshold.' 次点赞',
+            ReceivedLikeCount::TYPE => ($params['metric'] ?? 'likes') === 'likers'
+                ? '自己的帖子获得至少 '.$threshold.' 人点赞' : '自己的帖子收到至少 '.$threshold.' 次点赞',
             SentTipCount::TYPE => '成功打赏帖子至少 '.$threshold.' 次',
             GraduatedCount::TYPE => '至少 '.$threshold.' 位受邀人获得指定成就',
             'invitation.confirmed_count' => '至少 '.$threshold.' 位受邀人验证邮箱',
@@ -57,8 +55,7 @@ final readonly class ConditionPresentation
     public function details(array $binding, bool $achievement = false, ?ConditionBatch $check = null): array
     {
         $tagIds = $discussionIds = $definitionIds = [];
-        $remaining = 24;
-        $tree = $this->tree($binding, $tagIds, $discussionIds, $definitionIds, $remaining, $achievement);
+        $tree = $this->tree($binding, $tagIds, $discussionIds, $definitionIds, $achievement);
         $guest = new Guest();
         $tags = $tagIds !== [] && $this->extensions->isEnabled('flarum-tags')
             ? Tag::query()->whereVisibleTo($guest)->whereIn('tags.id', array_keys($tagIds))->pluck('name', 'id')->all() : [];
@@ -80,15 +77,15 @@ final readonly class ConditionPresentation
 
         $tree = self::addScopes($tree, $tags, $discussions, $references);
 
-        return $check === null ? $tree : $this->addProgress($tree, $binding, $check);
+        $memo = [];
+        return $check === null ? $tree : $this->addProgress($tree, $binding, $check, $memo);
     }
 
-    private function tree(array $binding, array &$tags, array &$discussions, array &$definitions, int &$remaining, bool $achievement): array
+    private function tree(array $binding, array &$tags, array &$discussions, array &$definitions, bool $achievement): array
     {
-        --$remaining;
         $params = (array) $binding['params'];
         $line = ['text' => $this->summary($binding), 'notes' => []];
-        if ($achievement && ($reference = self::reference($binding['typeKey'], $params)) !== null) {
+        if (($reference = self::reference($binding['typeKey'], $params)) !== null) {
             [$mode, $id] = $reference;
             $line['referenceKey'] = $reference;
             $definitions[$mode][$id] = true;
@@ -103,7 +100,23 @@ final readonly class ConditionPresentation
                 $discussions[$params['discussionId']] = true;
             }
         }
-        if (in_array($binding['typeKey'], [PostCount::TYPE, ReceivedReplyCount::TYPE, ReceivedLikeCount::TYPE, SentTipCount::TYPE, GraduatedCount::TYPE], true)) {
+        if (isset($params['entryId']) && str_starts_with($binding['typeKey'], 'wiki.')) {
+            $line['discussionId'] = $params['entryId'];
+            $discussions[$params['entryId']] = true;
+        }
+        if (isset($params['boardId']) && str_starts_with($binding['typeKey'], 'canvas.')) {
+            $line['notes'][] = match ($params['edition']) {
+                'all' => '画板全部期数', 'number' => '画板第 '.$params['number'].' 期', default => '画板当前期',
+            };
+            if (isset($params['minimumLikes'])) {
+                $line['notes'][] = '每'.($binding['typeKey'] === 'canvas.artwork_count' ? '幅画作' : '条弹幕').'至少 '.$params['minimumLikes'].' 个赞';
+            }
+        }
+        if ($binding['typeKey'] === 'tasks.completed_periods') {
+            $window = (array) ($params['window'] ?? []);
+            $line['notes'][] = $window ? '按来源周期开始时间 · '.($window['from'] ?? '不限').' 至 '.($window['until'] ?? '不限').'（不含）' : '累计达成';
+        }
+        if (isset($params['timeScope'])) {
             $line['notes'][] = match ($params['timeScope'] ?? 'period') {
                 'lifetime' => '累计', 'dates' => $params['fromDate'].' 至 '.$params['throughDate'], default => $achievement ? '成就有效期' : '本周期',
             };
@@ -122,11 +135,7 @@ final readonly class ConditionPresentation
         if ($binding['typeKey'] === 'conditions.combine') {
             $line['children'] = [];
             foreach ($params['conditions'] as $child) {
-                if ($remaining === 0) {
-                    $line['hasMore'] = true;
-                    break;
-                }
-                $line['children'][] = $this->tree((array) $child, $tags, $discussions, $definitions, $remaining, $achievement);
+                $line['children'][] = $this->tree((array) $child, $tags, $discussions, $definitions, $achievement);
             }
         }
 
@@ -142,15 +151,15 @@ final readonly class ConditionPresentation
         };
     }
 
-    private function addProgress(array $line, array $binding, ConditionBatch $batch): array
+    private function addProgress(array $line, array $binding, ConditionBatch $batch, array &$memo): array
     {
         $params = (array) $binding['params'];
         $type = $binding['typeKey'];
         if ($type === 'conditions.combine') {
             $met = 0;
-            $unknown = count($params['conditions']) - count($line['children']);
+            $unknown = 0;
             foreach ($line['children'] as $index => $child) {
-                $checked = $this->addProgress($child, (array) $params['conditions'][$index], $batch);
+                $checked = $this->addProgress($child, (array) $params['conditions'][$index], $batch, $memo);
                 $line['children'][$index] = $checked;
                 $met += (int) ($checked['state'] === 'met');
                 $unknown += (int) ($checked['state'] === 'unknown');
@@ -165,13 +174,14 @@ final readonly class ConditionPresentation
         }
 
         $line['state'] = 'unknown';
-        if ($binding['typeVersion'] !== 1 || !in_array($type, self::READABLE_PROGRESS, true)
+        $entry = $this->registry->find('conditions', $type, $binding['typeVersion']);
+        if (empty($entry['definition']['readableProgress'])
             || (self::reference($type, $params) !== null && !isset($line['reference']))) {
             return $line;
         }
-        $provider = $this->registry->find('conditions', $type, $binding['typeVersion'])['provider'] ?? null;
+        $provider = $entry['provider'];
         try {
-            $result = $provider?->evaluateMany($batch->withParams($params))[$batch->subjectIds[0]] ?? [];
+            $result = $memo[Input::json($binding)] ??= $provider->evaluateMany($batch->withParams($params))[$batch->subjectIds[0]] ?? [];
         } catch (ApiError|Failure) {
             return $line;
         }

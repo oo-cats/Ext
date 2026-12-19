@@ -51,7 +51,7 @@ final readonly class Bindings
             $key = $query->getGrammar()->wrap('key');
             $query->whereRaw("(INSTR($key, ?) > 0 OR INSTR(script, ?) > 0 OR INSTR(hook, ?) > 0)", [$search, $search, $search]);
         }
-        [$rows, $cursor] = $this->tokens->page($query, $params, 'lua-v2-bindings', column: 'key');
+        [$rows, $cursor] = $this->tokens->page($query, $params, 'lua-bindings', column: 'key');
 
         return ['items' => $rows->all(), 'next_cursor' => $cursor];
     }
@@ -83,7 +83,7 @@ final readonly class Bindings
             || ($mode === 'review' && ($interval !== null || $definition['kind'] !== 'action'))) {
             throw new Failure('invalid_trigger_mode');
         }
-        $published = $this->library->version($script, $version, 2);
+        $published = $this->library->version($script, $version);
         if ($published->kind !== 'script') {
             throw new Failure('script_version_required');
         }

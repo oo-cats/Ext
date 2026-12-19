@@ -40,7 +40,7 @@ final class ProfileApi extends Api
             return $this->response($rows, meta: ['hasMore' => $hasMore && (int) $offset + Showcases::PAGE_SIZE <= 99999]);
         }
         $action = $route['action'] ?? null;
-        Input::fields($query, $action === 'draft' && $method === 'GET' ? ['editor'] : []);
+        Input::fields($query, []);
         if (isset($route['id'])) {
             $id = (int) $route['id'];
             return $this->response(isset($route['appearance'])
@@ -50,8 +50,7 @@ final class ProfileApi extends Api
         self::authorize($actor);
         $id = (int) $actor->id;
         return match ($action) {
-            'draft' => $method === 'GET' ? $this->response($this->profiles->draft($id,
-                includeCatalog: Input::option($query['editor'] ?? '0', 'editor', ['0', '1']) === '0')) : $this->save($id, $body),
+            'draft' => $method === 'GET' ? $this->response($this->profiles->draft($id)) : $this->save($id, $body),
             'showcase-catalog' => $this->response($this->profiles->showcaseCatalog($actor)),
             'preview' => $this->preview($actor, $body),
             'publications' => $this->publish($id, $body),

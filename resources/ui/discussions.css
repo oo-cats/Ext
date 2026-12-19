@@ -1,0 +1,89 @@
+body.ExtSummer {
+  .IndexPage-toolbar {
+    margin-bottom: 4px;
+    flex-wrap: wrap;
+    .Button:not(.Button--primary) { background: transparent; color: var(--ext-muted); }
+    .Button:not(.Button--primary):hover { color: var(--ext-accent); background: var(--ext-soft); }
+  }
+  .IndexPage-toolbar-view, .IndexPage-toolbar-action { flex-wrap: wrap; }
+  .DiscussionPage-nav .Button--primary:not(.Button--tagColored) { box-shadow: 0 3px 8px #f256811d; }
+  .PostsPage .PostListItem { overflow-wrap: anywhere; }
+  .PostsPage .PostList-discussions > li + li { border-top: 1px solid var(--ext-line); padding-top: 16px; }
+  .PostsPage .PostListItem-discussion a { color: var(--link-color); font-style: normal; }
+
+  /* Profile and pane lists have different available widths, even on desktop. */
+  :is(.IndexPage, .DiscussionListPane, .ExtProfileTheme):not([data-palette="custom"]) .DiscussionList {
+    container: discussion-list / inline-size;
+    .DiscussionList-discussions > li + li { border-top: 1px solid var(--ext-line); }
+    .DiscussionListItem:hover .DiscussionListItem-title { color: var(--ext-accent); }
+    .DiscussionListItem-main { min-width: 0; }
+    .DiscussionListItem-title {
+      margin-inline-end: 0;
+      overflow-wrap: anywhere;
+      font-weight: 550;
+      font-size: 15.5px;
+      line-height: 1.5;
+    }
+    .DiscussionListItem-content.unread .DiscussionListItem-title { font-weight: 750; }
+    .DiscussionListItem-info { font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; }
+    .DiscussionListItem-info .item-excerpt { margin-inline-end: 0; }
+    .DiscussionListItem-stats-item { font-size: 13px; }
+    .DiscussionListItem-content { align-items: center; padding-block: 17px; min-height: 83px; }
+    .DiscussionListItem-author-avatar .Avatar { --size: 46px; border-radius: 13px; }
+  }
+  &.ExtSummer-compact :is(.IndexPage, .DiscussionListPane, .ExtProfileTheme):not([data-palette="custom"]) .DiscussionList {
+    .DiscussionListItem-content { padding-block: 9px; min-height: 60px; }
+    .DiscussionListItem-author-avatar .Avatar { --size: 36px; }
+  }
+
+  /* Match only this post's content. A nested reply can use a different theme. */
+  :is(.DiscussionPage, .PostsPage) .Post:not(.ExtStyle-themeBoundary, [data-ext-post-theme]) > .Post-container:not([data-ext-style-root]) > .Post-main {
+    min-inline-size: 0;
+    > .Post-body {
+      overflow-wrap: anywhere;
+      font-size: clamp(15px, 2vw, 16px);
+      line-height: 1.9;
+      blockquote { border-radius: 10px; background: var(--ext-soft); }
+      .ExtWiki-panel { border-color: var(--ext-line); border-radius: 12px; }
+      .ExtWiki-card { border-radius: 12px; }
+    }
+  }
+}
+@container discussion-list (min-width: 600px) {
+  body.ExtSummer .DiscussionList {
+    .DiscussionListItem-info > .item-tags {
+      position: absolute;
+      inset-inline-end: 80px;
+      top: 50%;
+      transform: translateY(-50%);
+      max-width: 145px;
+      margin: 0;
+      &:hover { max-width: 145px; }
+    }
+    .DiscussionListItem-main:has(.item-tags) { padding-inline-end: 156px; }
+  }
+}
+@container discussion-list (max-width: 599.98px) {
+  body.ExtSummer .DiscussionList {
+    .DiscussionListItem-content { gap: 10px; }
+    .DiscussionListItem-author-avatar .Avatar { --size: 34px; }
+    .DiscussionListItem-title { font-size: 14.5px; }
+    .DiscussionListItem-info { font-size: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+    .DiscussionListItem-info > li { min-width: 0; max-width: 100%; }
+    .DiscussionListItem-info > .item-tags {
+      position: static;
+      flex-basis: 100%;
+      max-width: 100%;
+      white-space: normal;
+      -webkit-mask-image: none;
+    }
+  }
+}
+@media (max-width: 767px) {
+  body.ExtSummer {
+    .IndexPage .DiscussionList { margin-inline: -10px; }
+    .IndexPage .DiscussionListItem-content { padding-inline: 10px; }
+    .IndexPage-toolbar .Button--icon { width: 40px; }
+    .IndexPage-toolbar .Dropdown-toggle { max-width: 100%; }
+  }
+}

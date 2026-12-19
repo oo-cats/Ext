@@ -12,6 +12,8 @@ use Local\Ext\Attachments\Kind;
 use Local\Ext\Attachments\References;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
+use Local\Ext\Common\RestorableDraft;
+use Local\Ext\Common\RevisionHistory;
 use Local\Ext\Common\Tokens;
 use Local\Ext\Profile\CustomPalette;
 use Local\Ext\Profile\Templates;
@@ -19,13 +21,34 @@ use Local\Ext\Posts\Documents\Types;
 use Local\Ext\Posts\PostThemeTarget;
 use Local\Ext\Shop\Entitlements;
 
-final readonly class Styles
+final readonly class Styles implements RestorableDraft
 {
     public const RIGHT = 'style.use';
 
     public function __construct(private ConnectionInterface $db, private References $references,
         private Entitlements $entitlements, private UrlGenerator $url, private Types $types,
-        private StyleTargets $targets) {}
+        private StyleTargets $targets, private RevisionHistory $history) {}
+
+    public function restoreState(User $actor, string $subject, array $snapshot, bool $lock): array
+    {
+        if (!$actor->hasPermission('local-ext.styles.design')) {
+            throw new ApiError('permission_denied', 403);
+        }
+        $row = $this->design($actor, $subject, $lock);
+        self::requireEditable($row);
+        if (!isset($snapshot['design'])) {
+            throw new ApiError('revision_source_unavailable', 409);
+        }
+        return ['draftRevision' => (int) $row->revision];
+    }
+
+    public function restoreDraft(User $actor, string $subject, array $snapshot, array $expected): int
+    {
+        $source = $snapshot['design'];
+        $target = $this->targets->find($source['targetKey'], $source['targetVersion'] ?? null, lock: true)
+            ?? throw new ApiError('style_unavailable', 409);
+        return $this->save($actor, $subject, $expected['draftRevision'], Design::normalize($source, $target))['revision'];
+    }
 
     public function designs(User $actor, array $params, Tokens $tokens): array
     {
@@ -189,6 +212,7 @@ final readonly class Styles
             }
             (clone $table)->where('id', $version)->update($compiled);
             $this->db->table('ext_styles')->where('id', $id)->update(['published_version_id' => $version]);
+            $this->history->publish('style', $id, ['versionId' => $version, 'design' => $design], (int) $actor->id);
 
             return $this->versions([$version])[$version];
         }, 3);
@@ -296,7 +320,7 @@ final readonly class Styles
      * @param array<int, string> $versionsByUser
      * @param array<int, array<string, true>> $variantsByVersion
      */
-    public function postThemePresentations(array $versionsByUser, array $variantsByVersion = []): array
+    public function postThemePresentations(array $versionsByUser, array $variantsByVersion = [], bool $includeName = false): array
     {
         if ($versionsByUser === []) {
             return [];
@@ -307,6 +331,9 @@ final readonly class Styles
             ->select('versions.id', 'versions.target_version', 'styles.author_id');
         $presentation = $query->getGrammar()->wrap('versions.presentation');
         $query->selectRaw("JSON_EXTRACT($presentation, '$.layers') as layers");
+        if ($includeName) {
+            $query->selectRaw("JSON_UNQUOTE(JSON_EXTRACT($presentation, '$.name')) as name");
+        }
         if ($variantsByVersion !== []) {
             // Project only the version and type pairs present as first posts in the batch.
             $branches = $bindings = [];
@@ -342,6 +369,9 @@ final readonly class Styles
         foreach ($results as &$result) {
             $id = $result['versionId'];
             $row = $versions[$id];
+            if ($includeName) {
+                $result['name'] = $row->name;
+            }
             if ((int) $row->target_version === PostThemeTarget::VERSION) {
                 $result += $presentations[$id] ??= ['targetVersion' => PostThemeTarget::VERSION, 'layers' => Input::decode($row->layers)]
                     + (isset($row->variants) ? ['variants' => Input::decode($row->variants)] : []);
@@ -412,6 +442,38 @@ final readonly class Styles
         return $query->when($version !== null, static fn ($q) => $q->where('versions.id', $version))
             ->orderByDesc('versions.id')->when($limit !== null, static fn ($q) => $q->limit($limit))->get()
             ->map(static fn ($row) => self::option($row, $types))->all();
+    }
+
+    public function postThemeOptions(User $actor, array $params, ?string $current, Tokens $tokens): array
+    {
+        $requested = isset($params['version']) ? Input::id($params['version'], 'version') : null;
+        $search = trim(Input::text($params['q'] ?? '', 'q', 100, empty: true));
+        // Join only this member's versions, combining multiple valid grants with author access.
+        $authored = $this->db->table('ext_styles as own')->where('own.author_id', $actor->id)
+            ->join('ext_style_versions as v', 'v.style_id', '=', 'own.id')->where('v.target_key', PostThemeTarget::KEY)
+            ->select('v.id as version_id')->selectRaw('NULL as entitlement_id');
+        $grants = $this->entitlements->active($actor, self::RIGHT)->whereRaw("variant REGEXP '^[1-9][0-9]{0,18}$'")
+            ->selectRaw('CAST(variant AS UNSIGNED) as version_id, id as entitlement_id');
+        $rights = $this->db->query()->fromSub($authored->unionAll($grants), 'sources')->groupBy('version_id')
+            ->select('version_id')->selectRaw('MAX(entitlement_id) as entitlement_id');
+        $targets = $this->optionTargets(PostThemeTarget::KEY, false);
+        $types = array_column($targets, 'type', 'key');
+        $query = $this->optionQuery($targets)->joinSub($rights, 'rights', 'rights.version_id', '=', 'versions.id')
+            ->addSelect('rights.entitlement_id');
+        if (preg_match('/^#[1-9][0-9]{0,18}$/D', $search)) {
+            $query->where('versions.id', substr($search, 1));
+        } elseif ($search !== '') {
+            $presentation = $query->getGrammar()->wrap('versions.presentation');
+            $query->whereRaw("INSTR(LOWER(JSON_UNQUOTE(JSON_EXTRACT($presentation, '$.name'))), LOWER(?)) > 0", [$search]);
+        }
+        // Rank inside the filtered results. Both pins participate in cursor pagination and page size.
+        $id = $query->getGrammar()->wrap('versions.id');
+        $query->selectRaw("CASE $id WHEN ? THEN 2 WHEN ? THEN 1 ELSE 0 END AS priority", [$requested, $current]);
+        [$rows, $next] = $tokens->page($this->db->query()->fromSub($query, 'themes'), $params + ['current' => $current],
+            'post-themes:'.$actor->id, descending: true, time: 'priority');
+
+        return [$rows->map(static fn ($row) => self::option($row, $types)
+            + ($row->entitlement_id !== null ? ['entitlementId' => (string) $row->entitlement_id] : []))->all(), $next];
     }
 
     public function forSale(User $actor, ?string $target, ?string $version, array $params, Tokens $tokens, ?int $contract = null): array

@@ -1,0 +1,109 @@
+.ExtWiki-page .ExtWiki-directory.ExtWiki-covers {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: start;
+  gap: 1.5rem 1rem;
+  border-top: 1px solid var(--ext-line, var(--control-bg));
+  padding-block-start: 1.25rem;
+}
+.ExtWiki-page .ExtWiki-directory.ExtWiki-covers > li {
+  display: flex;
+  flex-flow: column nowrap;
+  align-items: flex-start;
+  gap: .45rem;
+  min-width: 0;
+  padding: 0;
+  border: none;
+}
+.ExtWiki-covers li > a { order: -1; width: 100%; }
+.ExtWiki-covers .ExtWiki-directoryTags { justify-content: flex-start; }
+.ExtWiki-covers .ExtWiki-type { font-size: .9em; }
+.ExtWiki-covers .ExtWiki-tagChip { padding: .25rem .45rem; font-size: .85em; }
+.ExtWiki-poster {
+  display: grid;
+  place-items: center;
+  position: relative;
+  aspect-ratio: ~"5 / 7";
+  overflow: hidden;
+  margin-bottom: .65rem;
+  border-radius: .65rem;
+  --cover-hue: 210;
+  color: #fff;
+  background: linear-gradient(150deg, ~"hsl(var(--cover-hue) 80% 78%)", ~"hsl(var(--cover-hue) 50% 42%)");
+  isolation: isolate;
+}
+.ExtWiki-poster img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 20%;
+  background: var(--ext-soft, var(--control-bg));
+}
+.ExtWiki-poster img[hidden] { display: none; }
+body.ExtSummer .ExtWiki-page { --ext-wiki-directory-link: var(--ext-ink); }
+body.ExtSummer .ExtWiki-page .ExtWiki-directory li > a:hover { color: var(--ext-accent); }
+body.ExtSummer .ExtWiki-page .ExtWiki-choiceRow button[aria-pressed=true] {
+  color: var(--ext-accent);
+  background: color-mix(in srgb, var(--ext-accent) 11%, var(--ext-panel));
+}
+@media (max-width: 990px) {
+  .ExtWiki-page .ExtWiki-directory.ExtWiki-covers { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 767px) {
+  .ExtWiki-page .ExtWiki-directory.ExtWiki-covers { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ExtWiki-covers .ExtWiki-tagChip { min-height: 32px; }
+}
+@media (max-width: 530px) {
+  .ExtWiki-page .ExtWiki-directory.ExtWiki-covers { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem .75rem; }
+}
+
+.ExtWiki-poster[data-color="1"] { --cover-hue: 334; }
+.ExtWiki-poster[data-color="2"] { --cover-hue: 249; }
+.ExtWiki-poster[data-color="3"] { --cover-hue: 187; }
+.ExtWiki-poster[data-color="4"] { --cover-hue: 220; }
+.ExtWiki-poster::before {
+  content: '';
+  position: absolute;
+  inset: 45% -45% -40% -15%;
+  border-radius: 50%;
+  transform: rotate(-24deg);
+  border: 1px solid #ffffff52;
+  box-shadow: 0 -16px #ffffff0f, 0 -32px #ffffff0d, 0 -48px #ffffff0a;
+}
+.ExtWiki-poster > span {
+  font-size: clamp(1.5rem, 3vw, 2.5rem);
+  font-weight: 750;
+  text-shadow: 0 2px 8px #14315038;
+}
+.ExtWiki-poster > i { position: absolute; left: 10%; top: 9%; font-size: 1.1rem; opacity: .85; }
+.ExtWiki-selection { display: grid; gap: 18px; min-width: 0; }
+.ExtWiki-selection > section {
+  padding: 20px;
+  background: var(--ext-panel);
+  color: var(--ext-ink);
+  border-radius: var(--ext-radius);
+  box-shadow: var(--ext-shadow);
+}
+.ExtWiki-selection header { display: flex; justify-content: space-between; align-items: baseline; }
+.ExtWiki-selection h2 { font-size: 16px; margin: 0 0 16px; color: inherit; }
+.ExtWiki-selection h2 i { color: var(--ext-accent); margin-right: 8px; }
+.ExtWiki-selection header a { color: var(--ext-muted); }
+.ExtWiki-picks {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 14px 10px;
+  margin-bottom: 16px;
+}
+.ExtWiki-picks a { min-width: 0; color: var(--ext-ink); }
+.ExtWiki-picks a:hover { color: var(--ext-accent); text-decoration: none; }
+.ExtWiki-picks strong { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.ExtWiki-picks .ExtWiki-poster { margin-bottom: 7px; }
+.ExtWiki-picks .ExtWiki-poster > span { font-size: 19px; }
+.ExtWiki-picks .ExtWiki-poster > i { font-size: 12px; }
+.ExtWiki-selection .ExtWiki-tagChip { padding: 5px 9px; white-space: normal; overflow-wrap: anywhere; }
+.ExtWiki-selection .Button { --button-bg: var(--ext-soft); color: var(--ext-link); border-radius: 8px; }
+@media (min-width: 600px) and (max-width: 1099px) {
+  .ExtWiki-picks { grid-template-columns: repeat(6, minmax(0,1fr)); }
+}

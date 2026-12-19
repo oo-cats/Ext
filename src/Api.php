@@ -19,7 +19,7 @@ abstract class Api implements RequestHandlerInterface
             $route = $request->getAttribute('routeParameters', []);
             return $this->dispatch(RequestUtil::getActor($request), $request->getMethod(),
                 $route, array_diff_key($request->getQueryParams(), $route),
-                Input::object($request->getParsedBody() ?? [], '/'));
+                $this->requestBody($request));
         } catch (ApiError $error) {
             $item = ['status' => (string) $error->status, 'code' => $error->reason,
                 'detail' => str_replace('_', ' ', $error->reason)];
@@ -41,6 +41,11 @@ abstract class Api implements RequestHandlerInterface
             return new JsonResponse(['errors' => [['status' => (string) $error->status, 'code' => $error->reason,
                 'detail' => str_replace('_', ' ', $error->reason)]]], $error->status, ['Cache-Control' => 'private, no-store']);
         }
+    }
+
+    protected function requestBody(ServerRequestInterface $request): array
+    {
+        return Input::object($request->getParsedBody() ?? [], '/');
     }
 
     abstract protected function dispatch(User $actor, string $method, array $route, array $query, array $body): JsonResponse;

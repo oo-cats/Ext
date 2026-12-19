@@ -60,6 +60,15 @@
   padding: 14px 0;
 }
 .ExtActivity-row + .ExtActivity-row { border-top: 1px solid var(--control-bg); }
+.ExtActivity-bulk { justify-self: end; }
+.ExtActivity-claimError { color: var(--validation-error-color, #ad3029); }
+.ExtTask-count, .ExtAchievement-count { font-variant-numeric: tabular-nums; }
+.ExtTask-count { color: var(--text-color); }
+.ExtActivity-row > .ExtActivity-receipts { max-inline-size: 18rem; }
+.ExtActivity-receipts a { overflow-wrap: anywhere; padding-block: 6px; }
+@media (max-width: 767px) {
+  .ExtActivity-row > .ExtActivity-receipts { grid-column-start: 1; grid-column-end: -1; max-inline-size: none; }
+}
 .ExtTask-groups { display: grid; gap: 16px; }
 .ExtTask-groups:empty { display: none; }
 .ExtTask-group {
@@ -128,6 +137,7 @@
   border-block-start: 1px solid var(--control-bg);
 }
 .ExtAchievement-row {
+  container: achievement-row / inline-size;
   display: flex;
   align-items: center;
   min-width: 0;
@@ -164,6 +174,14 @@
   --button-bg-hover: var(--control-bg);
   inline-size: 44px;
   flex-shrink: 0;
+}
+@container achievement-row (max-width: 19rem) {
+  .ExtAchievement-link {
+    display: grid;
+    grid-template-columns: 1.125rem minmax(0, 1fr);
+    gap: 4px 8px;
+  }
+  .ExtAchievement-link .ExtActivity-status { grid-column: 2; justify-self: start; }
 }
 .ExtAchievement-directory > .Button { justify-self: start; }
 .ExtAchievement-unplaced h2 { margin-block-end: 8px; }
@@ -220,7 +238,7 @@
   margin: 0;
 }
 .ExtActivity-details dt { font-weight: 600; }
-.ExtActivity-details dd { margin: 0; }
+.ExtActivity-details dd { min-width: 0; margin: 0; }
 .ExtActivity-description { white-space: pre-line; overflow-wrap: anywhere; }
 .ExtActivity-progress progress { width: ~"min(100%, 22rem)"; accent-color: var(--primary-color); }
 .ExtActivity-history { min-width: 0; }

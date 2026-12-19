@@ -135,7 +135,7 @@
     }, toggle));
   }
 
-  window.ExtPostTheme = { branch };
+  window.ExtPostTheme = { branch, activeTheme };
 
   app.initializers.add('local-ext-post-theme', () => {
     const { extend, override } = registry.get('core', 'common/extend');

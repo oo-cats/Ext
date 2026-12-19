@@ -6,16 +6,20 @@ namespace Local\Ext\Tasks;
 
 use Illuminate\Contracts\Container\Container;
 use Local\Ext\Canvas\CanvasFacts;
+use Local\Ext\Canvas\CanvasCondition;
+use Local\Ext\Canvas\DanmakuCondition;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
 use Local\Ext\Invitations\GraduatedCount;
 use Local\Ext\Posts\SentTipCount;
 use Local\Ext\Wiki\ContributionFacts;
 
-final readonly class DomainCondition implements TaskCondition
+final readonly class DomainCondition implements TaskCondition, ConditionSchedule
 {
     public const LABELS = [
+        'wiki.contributed' => 'Wiki 贡献',
         'wiki.fields_edited' => '编辑指定 Wiki 条目的资料',
+        'wiki.body_merged' => '指定 Wiki 条目的正文修订获合并',
         'tasks.completed_periods' => '指定任务的达成期数',
         'achievements.has_award' => '已获得指定成就',
         'conditions.combine' => '组合多项条件',
@@ -27,7 +31,8 @@ final readonly class DomainCondition implements TaskCondition
     {
         $id = ['type' => 'string', 'maxLength' => 19];
         $fields = match ($this->type) {
-            'wiki.fields_edited' => ['entryId' => $id],
+            'wiki.fields_edited', 'wiki.body_merged', 'wiki.contributed' => ['entryId' => $id,
+                'minimum' => ActivityCount::minimum('最低贡献次数') + ['default' => 1], ...ActivityCount::timeFields()],
             'tasks.completed_periods' => ['taskId' => $id, 'minimum' => ['type' => 'integer', 'title' => '至少达成多少期', 'minimum' => 1],
                 'window' => ['type' => 'object', 'properties' => ['from' => ['type' => 'string'], 'until' => ['type' => 'string']], 'additionalProperties' => false]],
             'achievements.has_award' => ['achievementId' => $id],
@@ -35,9 +40,15 @@ final readonly class DomainCondition implements TaskCondition
                 'minimum' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 12],
                 'conditions' => ['type' => 'array', 'minItems' => 1, 'maxItems' => 12, 'items' => ['type' => 'object']]],
         };
-        return ['typeKey' => $this->type, 'typeVersion' => 1, 'label' => self::LABELS[$this->type],
+        $required = match ($this->type) {
+            'conditions.combine' => ['operator', 'conditions'],
+            'tasks.completed_periods' => ['taskId', 'minimum'],
+            'achievements.has_award' => ['achievementId'],
+            default => ['entryId'],
+        };
+        return ['typeKey' => $this->type, 'typeVersion' => 1, 'readableProgress' => true, 'label' => self::LABELS[$this->type],
             'paramsSchema' => ['type' => 'object', 'properties' => $fields,
-                'required' => array_values(array_diff(array_keys($fields), $this->type === 'conditions.combine' ? ['minimum'] : ['window'])),
+                'required' => $required,
                 'additionalProperties' => false]];
     }
 
@@ -45,7 +56,7 @@ final readonly class DomainCondition implements TaskCondition
     {
         return match ($this->type) {
             'conditions.combine' => $this->combine($batch),
-            'wiki.fields_edited' => $this->wiki($batch),
+            'wiki.fields_edited', 'wiki.body_merged', 'wiki.contributed' => $this->wiki($batch),
             default => $this->facts($batch),
         };
     }
@@ -53,16 +64,32 @@ final readonly class DomainCondition implements TaskCondition
     private function wiki(ConditionBatch $batch): array
     {
         $facts = $this->container->make(ContributionFacts::class);
+        $entry = $batch->params['entryId'];
+        $minimum = $batch->params['minimum'];
+        [$from, $until] = ActivityCount::window($batch);
+        $window = compact('from', 'until');
+        $sources = match ($this->type) {
+            'wiki.fields_edited' => ['fields' => $entry],
+            'wiki.body_merged' => ['body' => 'body:'.$entry],
+            default => ['fields' => $entry, 'body' => 'body:'.$entry],
+        };
         $results = [];
         foreach ($batch->subjectIds as $subject) {
-            $entry = $batch->params['entryId'];
             $anchors = $batch->anchors[$subject] ?? [];
             try {
-                if ($batch->optIn && !isset($anchors[$entry])) {
-                    throw new ApiError('participation_required');
+                // Contribution IDs order edits even if acceptance and merging share a second.
+                $after = [];
+                foreach ($sources as $kind => $key) {
+                    if ($batch->optIn && !isset($anchors[$key])) {
+                        throw new ApiError('participation_required');
+                    }
+                    $after[$kind] = $anchors[$key] ?? '0';
                 }
-                $id = $facts->first($batch->actor, $entry, $subject, $batch->window, $batch->asOf, $anchors[$entry] ?? '0', $batch->formal);
-                $results[$subject] = ['state' => $id === null ? 'unmet' : 'met', 'evidence' => $id === null ? [] : ['contributionId' => $id]];
+                $proof = $facts->counts($batch->actor, $entry, $subject, $window, $batch->asOf, $after, $batch->formal);
+                $count = array_sum(array_column($proof, 'count'));
+                $results[$subject] = ['state' => $count >= $minimum ? 'met' : 'unmet',
+                    'progress' => ['current' => (string) $count, 'target' => (string) $minimum, 'unit' => '次'],
+                    ...($batch->formal ? ['evidence' => $proof] : [])];
             } catch (ApiError $failure) {
                 $results[$subject] = ['state' => 'unknown', 'reasonCode' => $failure->reason];
             }
@@ -164,8 +191,10 @@ final readonly class DomainCondition implements TaskCondition
         $params = (array) $binding['params'];
 
         return match ($binding['typeKey']) {
+            'wiki.contributed' => [['wiki', $params['entryId']], ['wiki_body', $params['entryId']]],
             'wiki.fields_edited' => [['wiki', $params['entryId']]],
-            'canvas.current_publications', 'canvas.current_likes_received', CanvasFacts::DANMAKU_LIKERS => [['canvas', $params['boardId']]],
+            'wiki.body_merged' => [['wiki_body', $params['entryId']]],
+            CanvasCondition::TYPE, DanmakuCondition::TYPE => [['canvas', $params['boardId']]],
             'tasks.completed_periods' => [['task', $params['taskId']]],
             'achievements.has_award' => [['achievement', $params['achievementId']]],
             GraduatedCount::TYPE => [[GraduatedCount::DEPENDENCY, $params['achievementId']]],
@@ -184,13 +213,10 @@ final readonly class DomainCondition implements TaskCondition
         };
     }
 
-    public static function needsPeriodicScan(array $binding): bool
+    public function schedule(array $params): array
     {
-        return match ($binding['typeKey']) {
-            PostCount::TYPE, RegistrationDays::TYPE, ReceivedReplyCount::TYPE, ReceivedLikeCount::TYPE, SentTipCount::TYPE, GraduatedCount::TYPE => true,
-            'conditions.combine' => array_any(((array) $binding['params'])['conditions'], static fn ($child) => self::needsPeriodicScan((array) $child)),
-            default => false,
-        };
+        return ['sources' => self::sources(['typeKey' => $this->type, 'params' => $params]),
+            'periodic' => false, 'historical' => $this->type !== 'achievements.has_award'];
     }
 
     public static function normalize(Registry $registry, array $binding, int $depth = 0): array
@@ -199,10 +225,12 @@ final readonly class DomainCondition implements TaskCondition
         $params = (array) $binding['params'];
         if ($binding['typeVersion'] === 1) {
             $params = match ($binding['typeKey']) {
+                CanvasCondition::TYPE, DanmakuCondition::TYPE => CanvasCondition::normalize($params),
                 PostCount::TYPE => PostCount::normalize($params),
                 ReceivedReplyCount::TYPE => ReceivedReplyCount::normalize($params),
                 ReceivedLikeCount::TYPE => ReceivedLikeCount::normalize($params),
-                SentTipCount::TYPE => ['minimum' => $params['minimum'], ...ActivityCount::normalizeTime($params)],
+                'wiki.fields_edited', 'wiki.body_merged', 'wiki.contributed' => ['entryId' => $params['entryId'], 'minimum' => $params['minimum'], ...ActivityCount::normalizeTime($params)],
+                'invitation.confirmed_count', SentTipCount::TYPE => ['minimum' => $params['minimum'], ...ActivityCount::normalizeTime($params)],
                 GraduatedCount::TYPE => ['achievementId' => $params['achievementId'], 'minimum' => $params['minimum'], ...ActivityCount::normalizeTime($params)],
                 default => $params,
             };

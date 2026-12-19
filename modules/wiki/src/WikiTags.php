@@ -9,54 +9,61 @@ use Flarum\Foundation\ValidationException;
 use Flarum\Tags\Tag;
 use Flarum\User\User;
 use Illuminate\Database\Eloquent\Builder;
+use Local\Ext\Common\ApiError;
 use Local\Ext\Posts\Documents\Rules;
+use Local\Ext\Posts\Documents\Types;
 
 final readonly class WikiTags
 {
-    public const ANIME_SLUG = 'wiki-anime';
-    public const CHARACTER_SLUG = 'wiki-character';
-
     public function __construct(private Rules $rules) {}
 
-    private function rootRule(): ?array
+    private function rootRules(): array
     {
-        return $this->rules->tagsEnabled()
-            ? array_find($this->rules->snapshot()['rules'], static fn (array $rule): bool => $rule['typeKey'] === WikiDocument::TYPE)
-            : null;
+        if (!$this->rules->tagsEnabled()) {
+            return [];
+        }
+        $roots = [];
+        foreach ($this->rules->snapshot()['rules'] as $rule) {
+            if ($rule['typeKey'] === WikiDocument::TYPE) {
+                $roots[$rule['tagIds'][0]] = $rule['enabled'];
+            }
+        }
+
+        return $roots;
     }
 
     public function visibleRoot(User $actor): ?Tag
     {
-        $rule = $this->rootRule();
-
-        return $rule === null || !$actor->can('viewForum') ? null : Tag::query()->whereVisibleTo($actor)->find($rule['tagIds'][0]);
+        return $actor->can('viewForum')
+            ? Tag::query()->whereVisibleTo($actor)->whereIntegerInRaw('tags.id', array_keys($this->rootRules()))->first() : null;
     }
 
     public function directory(User $actor): array
     {
-        $rule = $this->rootRule();
-        $root = $rule === null ? null : Tag::query()->whereVisibleTo($actor)->find($rule['tagIds'][0]);
-        if ($root === null) {
-            return ['rootTagId' => null, 'canCreate' => false, 'items' => []];
+        $rules = $this->rootRules();
+        $roots = $allowed = [];
+        foreach (Tag::query()->whereVisibleTo($actor)->whereIntegerInRaw('tags.id', array_keys($rules))
+            ->orderBy('position')->orderBy('id')->get() as $root) {
+            $allowed[$root->id] = $rules[$root->id] && !$actor->isGuest() && $actor->can('startDiscussion', $root);
+            $roots[] = self::view($root) + ['canCreate' => $allowed[$root->id]];
         }
+        $items = $this->children($actor, array_keys($allowed))->get()->map(static fn (Tag $tag): array =>
+            self::view($tag) + ['parentId' => (string) $tag->parent_id,
+                'canCreate' => $allowed[$tag->parent_id] && $actor->can('startDiscussion', $tag)])->all();
 
-        $canCreate = $rule['enabled'] && !$actor->isGuest() && $actor->can('startDiscussion', $root);
-
-        return ['rootTagId' => (string) $root->id, 'canCreate' => $canCreate,
-            'items' => $this->children($actor, (string) $root->id)->get()->map(static fn (Tag $tag): array =>
-                self::view($tag) + ['canCreate' => $canCreate && $actor->can('startDiscussion', $tag)])->all()];
+        return ['roots' => $roots, 'rootTagId' => $roots[0]['id'] ?? null, 'canCreate' => in_array(true, $allowed, true), 'items' => $items];
     }
 
     /** Return the visible category for each discussion in one query. */
     public function forEntries(User $actor, array $ids): array
     {
-        $root = $ids === [] ? null : ($this->rootRule()['tagIds'][0] ?? null);
-        if ($root === null) {
+        $roots = $ids === [] ? [] : array_keys($this->rootRules());
+        if ($roots === []) {
             return [];
         }
 
         $categories = [];
-        $rows = $this->children($actor, $root)->join('discussion_tag', 'discussion_tag.tag_id', '=', 'tags.id')
+        $rows = $this->children($actor, $roots)->join('discussion_tag', 'discussion_tag.tag_id', '=', 'tags.id')
             ->whereIntegerInRaw('discussion_tag.discussion_id', $ids)
             ->get(['tags.id', 'tags.name', 'tags.slug', 'tags.icon', 'discussion_tag.discussion_id']);
         foreach ($rows as $tag) {
@@ -68,66 +75,73 @@ final readonly class WikiTags
 
     public function filter(Builder $entries, User $actor, string $tagId): void
     {
-        $this->filterCategory($entries, $actor, 'tags.id', $tagId);
+        $entries->whereHas('tags', fn (Builder $tags) => $tags->whereVisibleTo($actor)
+            ->whereIntegerInRaw('tags.parent_id', array_keys($this->rootRules()))->where('tags.id', $tagId));
     }
 
-    public function filterBySlug(Builder $entries, User $actor, string $slug): void
+    /** New proposal or explicit category change. Retained tags do not require the right to start a new topic. */
+    public function proposalType(User $author, array $ids, array $stored = [], ?string $retainedType = null): array
     {
-        $this->filterCategory($entries, $actor, 'tags.slug', $slug);
-    }
-
-    public function excludeBySlug(Builder $entries, User $actor, string $slug): void
-    {
-        $this->filterCategory($entries, $actor, 'tags.slug', $slug, exclude: true);
-    }
-
-    private function filterCategory(Builder $entries, User $actor, string $column, string $value, bool $exclude = false): void
-    {
-        $root = $this->rootRule()['tagIds'][0] ?? null;
-        if ($root === null) {
-            if (!$exclude) {
-                $entries->whereRaw('0 = 1');
-            }
-
-            return;
+        // A restricted tag omitted by the client must never disappear silently.
+        $removed = array_values(array_diff($stored, $ids));
+        $tags = Tag::query()->whereVisibleTo($author)->whereIntegerInRaw('tags.id', $ids)->get();
+        if (!WikiRevisions::canRead($author, ['tagIds' => $removed]) || $tags->count() !== count($ids)
+            || $tags->contains(fn (Tag $tag) => !in_array((string) $tag->id, $stored, true) && !$author->can('startDiscussion', $tag))) {
+            throw new ApiError('wiki_tags_unavailable', 403);
         }
-
-        $match = $exclude ? 'whereDoesntHave' : 'whereHas';
-        $entries->$match('tags', static fn (Builder $tags) => $tags->whereVisibleTo($actor)
-            ->where('tags.parent_id', $root)->where($column, $value));
+        $inferred = $this->rules->resolve($ids, retainedTagIds: $stored);
+        $key = $inferred['typeKey'] ?? null;
+        if (!in_array($key, WikiPost::COLLABORATIVE_TYPES, true) || ($retainedType !== null && $retainedType !== $key)) {
+            throw new ApiError('document_type_changed', 409, meta: [
+                'selection' => Types::token($key, $inferred['typeVersion'] ?? null),
+            ]);
+        }
+        $this->validateSelection($ids, $key === WikiDocument::TYPE, $retainedType === null, $tags->pluck('parent_id')->all());
+        return $inferred;
     }
 
     public function validate(Saving $event): void
     {
         $tags = $event->data['relationships']['tags']['data'] ?? null;
-        $root = is_array($tags) ? ($this->rootRule()['tagIds'][0] ?? null) : null;
-        if ($root === null) {
+        if (is_array($tags)) {
+            $this->validateSelection(array_column($tags, 'id'), WikiPost::isDiscussion($event->discussion), !$event->discussion->exists);
+        }
+    }
+
+    public function validateSelection(array $ids, bool $isWiki, bool $creating, ?array $parentIds = null): void
+    {
+        $roots = array_keys($this->rootRules());
+        if ($roots === []) {
             return;
         }
 
-        $ids = array_unique(array_map('strval', array_column($tags, 'id')));
-        $hasRoot = in_array($root, $ids, true);
-        $isWiki = WikiPost::isDiscussion($event->discussion);
+        $selectedRoots = array_values(array_intersect($roots, $ids));
+        if (count($selectedRoots) > 1) {
+            throw new ValidationException([], ['tags' => '请选择一个 Wiki 主标签。']);
+        }
+        $hasRoot = $selectedRoots !== [];
         if ($hasRoot !== $isWiki) {
             $message = match (true) {
-                !$event->discussion->exists => '当前 Wiki 主标签没有启用发帖规则。',
+                $creating => '当前 Wiki 主标签没有启用发帖规则。',
                 $isWiki => 'Wiki 条目需要保留 Wiki 主标签。',
                 default => 'Wiki 主标签仅用于 Wiki 条目。',
             };
             throw new ValidationException([], ['tags' => $message]);
         }
-        $children = Tag::query()->where('parent_id', $root)->whereIntegerInRaw('id', $ids)->count();
-        if ($children > 0 && !$hasRoot) {
+        $parents = $parentIds === null
+            ? Tag::query()->whereIntegerInRaw('parent_id', $roots)->whereIntegerInRaw('id', $ids)->pluck('parent_id')->all()
+            : array_intersect($parentIds, $roots);
+        if (array_diff($parents, $selectedRoots) !== []) {
             throw new ValidationException([], ['tags' => '请选择 Wiki 主标签。']);
         }
-        if ($children > 1) {
+        if (count($parents) > 1) {
             throw new ValidationException([], ['tags' => '每条 Wiki 最多选择一个分类。']);
         }
     }
 
-    private function children(User $actor, string $root): Builder
+    private function children(User $actor, array $roots): Builder
     {
-        return Tag::query()->whereVisibleTo($actor)->where('tags.parent_id', $root)
+        return Tag::query()->whereVisibleTo($actor)->whereIntegerInRaw('tags.parent_id', $roots)
             ->orderBy('tags.position')->orderBy('tags.id');
     }
 

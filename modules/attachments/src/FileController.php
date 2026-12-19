@@ -23,6 +23,9 @@ final readonly class FileController implements RequestHandlerInterface
         $kind = ($route['kind'] ?? '') === 'documents' ? Kind::Document : Kind::Image;
         if ($request->getMethod() === 'POST') {
             $actor->assertRegistered();
+            if (!$actor->hasPermission('local-ext.attachments.upload'.$kind->name)) {
+                throw new \Flarum\User\Exception\PermissionDeniedException();
+            }
             $folder = FolderTree::id($request->getQueryParams()['folderId'] ?? FolderTree::ROOT);
             $file = $this->files->upload($request->getUploadedFiles()[$kind->value] ?? null, (int) $actor->id, $kind, $folder);
             if ($kind === Kind::Image) {

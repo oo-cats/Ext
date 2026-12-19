@@ -22,7 +22,7 @@ final readonly class Progress
 
     public function __construct(private ConnectionInterface $db, private TaskDefinitions $definitions, private Registry $registry,
         private ContributionFacts $wiki, private Rechecks $rechecks, private PinnedPolicy $policies,
-        private ConditionPresentation $presentation, private ActivityNotices $notices) {}
+        private ConditionPresentation $presentation, private ActivityNotices $notices, private TaskListProgress $listProgress) {}
 
     public function check(User $actor, string $id, ?string $period = null): array
     {
@@ -41,10 +41,6 @@ final readonly class Progress
 
     private function periodRecords(array $snapshot, array $key, bool $anchors): array
     {
-        if (!isset($snapshot['participation'])) {
-            return [null, null];
-        }
-
         return [
             $snapshot['participation'] === 'opt_in' ? $this->db->table('ext_task_participations')->where($key)
                 ->first($anchors ? [...self::PARTICIPATION, 'user_id', 'source_anchors'] : self::PARTICIPATION) : null,
@@ -56,27 +52,28 @@ final readonly class Progress
         ?object $participation, ?object $completion, bool $claimed): array
     {
         $subject = (string) $actor->id;
-        if (isset($snapshot['participation'])) {
-            $terms = $completion ? $this->completionTerms($completion, $row, $snapshot) : $snapshot;
-            $deadline = TaskPeriod::deadline($terms, $completion ? Input::decode($completion->fact_window) : $cycle[1]);
-            $cycle = self::participationWindow($cycle, $participation, $snapshot);
-            $reason = self::completionBlock($row, $snapshot, $cycle, $participation, $now);
-            $check = $this->evaluate($row, $snapshot, $actor, [$subject], cycle: $cycle, asOf: $now,
-                blocked: $completion ? 'already_completed' : $reason, anchors: [$subject => Input::decode($participation->source_anchors ?? null)],
-                participation: $participation)[$subject];
-            if ($completion) {
+        $terms = $completion ? $this->completionTerms($completion, $row, $snapshot) : $snapshot;
+        $deadline = TaskPeriod::deadline($terms, $completion ? Input::decode($completion->fact_window) : $cycle[1]);
+        $cycle = self::participationWindow($cycle, $participation, $snapshot);
+        $reason = $this->completionBlock($row, $snapshot, $cycle, $participation, $now);
+        $check = $this->evaluate($row, $snapshot, $actor, [$subject], cycle: $cycle, asOf: $now,
+            blocked: $completion ? 'already_completed' : $reason, anchors: [$subject => Input::decode($participation->source_anchors ?? null)],
+            participation: $participation)[$subject];
+        if (!$completion && $row->enabled && ($participation !== null || $snapshot['participation'] !== 'opt_in')) {
+            $proof = $this->recordedEvent($row, $snapshot, $subject, $cycle[0]);
+            if ($proof !== null) {
                 $check['state'] = 'met';
                 $check['reasonCode'] = null;
+                $check['progress'] = $proof['progress'];
             }
-            $check['claimable'] = $check['state'] === 'met' && $terms['rewards'] !== [] && ($deadline === null || $now < $deadline);
-            $check += ['participation' => self::participationView($participation), 'completion' => self::completionView($completion),
-                'claimUntil' => $deadline, 'completable' => $completion === null && $check['state'] === 'met'];
-        } else {
-            if ($cycle[0] !== TaskPeriod::at($snapshot, $now)[0]) {
-                throw new ApiError('period_changed');
-            }
-            $check = $this->evaluate($row, $snapshot, $actor, [$subject], cycle: $cycle, asOf: $now)[$subject];
         }
+        if ($completion) {
+            $check['state'] = 'met';
+            $check['reasonCode'] = null;
+        }
+        $check['claimable'] = $check['state'] === 'met' && $terms['rewards'] !== [] && ($deadline === null || $now < $deadline);
+        $check += ['participation' => self::participationView($participation), 'completion' => self::completionView($completion),
+            'claimUntil' => $deadline, 'completable' => $completion === null && $check['state'] === 'met'];
         if ($claimed) {
             $check['claimable'] = false;
             $check['reasonCode'] = 'already_claimed';
@@ -129,12 +126,10 @@ final readonly class Progress
         $snapshot = Input::decode($candidate->snapshot);
         $entries = self::wikiEntries($snapshot);
         $prepared = null;
-        if (isset($snapshot['participation'])) {
-            $cycle = TaskPeriod::byKey($snapshot, $period, $now);
-            if ((int) $candidate->published_revision === $revision) {
-                $this->requireSettlement($snapshot, $cycle[1], $now);
-                $prepared = $this->preparePolicy($candidate, $snapshot, $actor, $subject, $cycle, $now);
-            }
+        $cycle = TaskPeriod::byKey($snapshot, $period, $now);
+        if ((int) $candidate->published_revision === $revision) {
+            $this->requireSettlement($snapshot, $cycle[1], $now);
+            $prepared = $this->preparePolicy($candidate, $snapshot, $actor, $subject, $cycle, $now);
         }
         $result = $this->db->transaction(function () use ($actor, $id, $period, $revision, $subject, $key, $entries, $prepared): ?array {
             $this->lockSources($entries, $prepared);
@@ -148,40 +143,41 @@ final readonly class Progress
             $now = self::now();
             $row = $this->task($id, $period, $now, true);
             $draft = Input::decode($row->snapshot);
-            if (isset($draft['participation'])) {
-                $cycle = TaskPeriod::byKey($draft, $period, $now);
-                self::requireRevision($row, $revision);
-                $this->requireSettlement($draft, $cycle[1], $now);
-                $this->confirm($actor, $key, $row, $draft, $cycle, $revision, $now, $entries, $prepared);
+            $cycle = TaskPeriod::byKey($draft, $period, $now);
+            self::requireRevision($row, $revision);
+            $this->requireSettlement($draft, $cycle[1], $now);
+            $this->confirm($actor, $key, $row, $draft, $cycle, $revision, $now, $entries, $prepared);
 
-                return null;
-            }
-            if ($period !== TaskPeriod::at($draft, $now)[0]) {
-                throw new ApiError('period_changed');
-            }
-            if ($revision !== (int) $row->published_revision) {
-                throw new ApiError('definition_changed');
-            }
-            if (self::availability($row, $draft, $now) !== 'open') {
-                throw new ApiError('task_unavailable');
-            }
-            $verdict = $this->evaluate($row, $draft, $actor, [$subject], formal: true)[$subject];
-            if ($verdict['state'] !== 'met') {
-                throw new ApiError($verdict['state'] === 'unknown' ? 'criteria_unknown' : 'criteria_unmet');
-            }
-            $receipt = $this->settle($actor, $key, $row, $draft);
-            $current = self::now();
-            if (TaskPeriod::at($draft, $current)[0] !== $period || self::availability($row, $draft, $current) !== 'open') {
-                throw new ApiError('period_changed');
-            }
-            $this->saveCompletion($key, $row, TaskPeriod::at($draft, $now), 'legacy_claim', ['claimId' => (string) $receipt->id]);
-            $this->rechecks->notify('task', $id, $subject, $now);
-
-            return [$this->claimView($receipt), true];
+            return null;
         }, 3);
 
         // Commit the completion before attempting to pay, so a failed reward can be retried.
         return $result ?? $this->claimCompletion($actor, $key);
+    }
+
+    /** Settle only the selected completions, with the same transaction and replay rules as a single claim. */
+    public function claimPending(User $actor, array $ids): array
+    {
+        Api::authorize($actor);
+        $rows = $this->db->table('ext_task_completions')->where('user_id', $actor->id)
+            ->whereIn('id', $ids)->get(['id', 'task_id', 'period_key'])->keyBy('id');
+        $results = [];
+        foreach ($ids as $id) {
+            $row = $rows->get($id);
+            if ($row === null) {
+                $results[] = ['id' => $id, 'error' => 'completion_not_found'];
+                continue;
+            }
+            try {
+                $key = self::cycleKey((string) $actor->id, (string) $row->task_id, $row->period_key);
+                [$receipt] = $this->claimCompletion($actor, $key);
+                $results[] = ['id' => $id, 'claimId' => $receipt['id']];
+            } catch (ApiError $error) {
+                $results[] = ['id' => $id, 'error' => $error->reason];
+            }
+        }
+
+        return $results;
     }
 
     private function claimCompletion(User $actor, array $key): array
@@ -245,15 +241,66 @@ final readonly class Progress
                     throw new ApiError('criteria_unknown');
                 }
                 $anchors[$entry] = $this->wiki->anchor($entry, $subject);
+                $anchors['body:'.$entry] = $this->wiki->anchor($entry, $subject, true);
             }
             $record['source_anchors'] = $anchors === [] ? null : Input::json((object) $anchors);
             $record['id'] = $table->insertGetId($record);
-            if (DomainCondition::sources($draft['condition']) !== []) {
-                $this->rechecks->enqueue($id, $subject, $period, $revision);
+            $this->rechecks->enqueue($id, $subject, $period, $revision);
+            if ($draft['condition']['typeKey'] === RegistrationDays::TYPE) {
+                $this->rechecks->wakeScan($id, $revision, RegistrationDays::milestone((string) $actor->joined_at, $draft));
             }
 
             return [self::participationView((object) $record), true];
         }, 3);
+    }
+
+    /** Save the first positive observation for a definition revision; settlement remains asynchronous. */
+    public function captureEvent(object $row, array $definition, string $subject, string $at): void
+    {
+        if (self::availability($row, $definition, $at) !== 'open') {
+            return;
+        }
+        $cycle = TaskPeriod::at($definition, $at);
+        $identity = ['definition_id' => $row->id, 'definition_revision' => $row->published_revision, 'user_id' => $subject, 'period_key' => $cycle[0]];
+        $proofs = $this->db->table('ext_task_event_evidence');
+        if ((clone $proofs)->where($identity)->exists()) {
+            return;
+        }
+        $publisher = User::query()->find($row->publisher_id);
+        if (!$publisher?->hasPermission('local-ext.tasks.manage')) {
+            return;
+        }
+        $participant = null;
+        if (($definition['participation'] ?? null) === 'opt_in') {
+            $participant = $this->db->table('ext_task_participations')->where(self::cycleKey($subject, (string) $row->id, $cycle[0]))->first();
+            if (!$participant || (int) $participant->definition_revision !== (int) $row->published_revision
+                || self::acceptanceStart($participant->accepted_at) > $at) {
+                return;
+            }
+        }
+        $cycle = self::participationWindow($cycle, $participant, $definition);
+        $result = $this->evaluate($row, $definition, $publisher, [$subject], formal: true, cycle: $cycle, asOf: $at,
+            anchors: [$subject => Input::decode($participant->source_anchors ?? null)], participation: $participant)[$subject];
+        if ($result['state'] === 'met') {
+            $proofs->insertOrIgnore($identity + ['observed_at' => str_replace(['T', 'Z'], [' ', ''], $at),
+                'evidence' => Input::json(['progress' => $result['progress'], 'proof' => $result['evidence'] ?? []])]);
+        }
+    }
+
+    public function recordedEvent(object $row, array $draft, string $subject, string $period): ?array
+    {
+        if (!PostRechecks::needsObservation($draft['condition'])) {
+            return null;
+        }
+        $record = $this->db->table('ext_task_event_evidence')->where(['definition_id' => $row->id,
+            'user_id' => $subject, 'period_key' => $period, 'definition_revision' => $row->published_revision])->first();
+        if (!$record) {
+            return null;
+        }
+        $proof = Input::decode($record->evidence);
+
+        return ['state' => 'met', 'progress' => $proof['progress'],
+            'evidence' => ['observedAt' => Input::iso($record->observed_at), 'condition' => $proof['proof']]];
     }
 
     public function complete(User $actor, string $id, string $period, int $revision): array
@@ -292,9 +339,6 @@ final readonly class Progress
             $now = self::now();
             $row = $this->task($id, $period, $now, true);
             $draft = Input::decode($row->snapshot);
-            if (!isset($draft['participation'])) {
-                throw new ApiError('task_unavailable');
-            }
             $completion = $this->confirm($actor, $key, $row, $draft, TaskPeriod::byKey($draft, $period, $now), $revision, $now, $entries, $prepared);
             if ($finish !== null || $subject !== (string) $actor->id) {
                 if ((int) $completion->definition_revision !== $revision) {
@@ -312,7 +356,7 @@ final readonly class Progress
     {
         $entries = [];
         foreach (DomainCondition::sources($snapshot['condition']) as [$kind, $id]) {
-            if ($kind === 'wiki') {
+            if (in_array($kind, ['wiki', 'wiki_body'], true)) {
                 $entries[] = $id;
             }
         }
@@ -338,7 +382,6 @@ final readonly class Progress
         if ($policy === []) {
             return null;
         }
-        $usesCanvas = self::usesCanvas($snapshot);
         $optIn = ($snapshot['participation'] ?? null) === 'opt_in';
         $participation = $optIn
             ? $this->db->table('ext_task_participations')->where(self::cycleKey($subject, (string) $row->id, $cycle[0]))->first()
@@ -346,9 +389,9 @@ final readonly class Progress
         if ($optIn && !$participation) {
             throw new ApiError('participation_required');
         }
-        $windows = $usesCanvas && $participation ? [$subject => self::canvasWindow($cycle[1], $participation->accepted_at)] : [];
+        $accepted = $participation ? [$subject => self::acceptanceStart($participation->accepted_at)] : [];
         $batch = new ConditionBatch($actor, [$subject], (string) $row->id, $row->mode, [], $cycle[0], $cycle[1], $now, false,
-            canvasWindows: $windows);
+            optIn: $optIn, acceptedFrom: $accepted);
 
         return ['policy' => $policy, 'batch' => $batch, 'ticket' => $this->policies->prepare($policy, $batch, $subject)];
     }
@@ -366,12 +409,12 @@ final readonly class Progress
         if ($prepared === null || $prepared['batch']->periodKey !== $cycle[0] || $prepared['batch']->window !== $cycle[1]) {
             throw new ApiError('policy_changed');
         }
-        if (isset($prepared['batch']->canvasWindows[$subject]) && (!$participation
-            || $prepared['batch']->canvasWindows[$subject] !== self::canvasWindow($cycle[1], $participation->accepted_at))) {
+        if (isset($prepared['batch']->acceptedFrom[$subject]) && (!$participation
+            || $prepared['batch']->acceptedFrom[$subject] !== self::acceptanceStart($participation->accepted_at))) {
             throw new ApiError('policy_changed');
         }
         $result = $this->policies->confirm($prepared['ticket'], $policy, $prepared['batch'], $subject);
-        return ['state' => $result['state'], 'progress' => null, 'evidence' => [
+        return ['state' => $result['state'], 'reasonCode' => $result['reason'] ?? null, 'progress' => null, 'evidence' => [
             'script' => $policy['script'], 'version' => $policy['version'],
             'policyDigest' => $prepared['ticket']->policyDigest, 'evidenceDigest' => $prepared['ticket']->evidenceDigest,
         ]];
@@ -413,44 +456,54 @@ final readonly class Progress
         }
         $policy = $this->confirmPolicy($row, $prepared, $cycle, $key['user_id'], $participation);
         $cycle = self::participationWindow($cycle, $participation, $draft);
-        if ($blocked = self::completionBlock($row, $draft, $cycle, $participation, $now)) {
+        $recorded = $row->enabled ? $this->recordedEvent($row, $draft, $key['user_id'], $cycle[0]) : null;
+        if ($recorded === null && ($blocked = $this->completionBlock($row, $draft, $cycle, $participation, $now))) {
             throw new ApiError($blocked);
         }
-        $result = $policy ?? $this->evaluate($row, $draft, $actor, [$key['user_id']], formal: true, cycle: $cycle, asOf: $now,
+        $result = $recorded ?? $policy ?? $this->evaluate($row, $draft, $actor, [$key['user_id']], formal: true, cycle: $cycle, asOf: $now,
             anchors: [$key['user_id'] => Input::decode($participation->source_anchors ?? null)], participation: $participation)[$key['user_id']];
-        if ($result['state'] !== 'met') {
-            throw new ApiError($result['state'] === 'unknown' ? 'criteria_unknown' : 'criteria_unmet');
-        }
-        if ($blocked = self::completionBlock($row, $draft, $cycle, $participation, self::now())) {
+        self::requireMet($result);
+        if ($recorded === null && ($blocked = $this->completionBlock($row, $draft, $cycle, $participation, self::now()))) {
             throw new ApiError($blocked);
         }
-        $completion = $this->saveCompletion($key, $row, $cycle, 'confirmed',
+        $completion = $this->saveCompletion($key, $row, $cycle, $draft,
             ['asOf' => $now, 'progress' => $result['progress'], 'condition' => $draft['condition']['typeKey'], 'proof' => $result['evidence'] ?? []]);
-        $this->rechecks->notify('task', $key['task_id'], $key['user_id'], $now);
+        $this->rechecks->notify('task', $key['task_id'], $key['user_id'], $now, observe: true);
         Events::record($this->db, 'tasks.completed', 'completion:'.$completion->id, $key['user_id'], $key['user_id'], 'task:'.$key['task_id'],
             ['task_id' => $key['task_id'], 'completion_id' => (string) $completion->id, 'period_key' => $key['period_key']]);
 
         return $completion;
     }
 
-    private function saveCompletion(array $key, object $row, array $cycle, string $source, array $evidence): object
+    private function saveCompletion(array $key, object $row, array $cycle, array $draft, array $evidence): object
     {
         $completion = $key + ['definition_revision' => (int) $row->published_revision,
             'period_started_at' => $cycle[2] === null ? null : gmdate('Y-m-d H:i:s', $cycle[2]->getTimestamp()),
             'fact_window' => Input::json($cycle[1]), 'confirmed_at' => Carbon::now('UTC')->format('Y-m-d H:i:s'),
-            'source' => $source, 'evidence' => Input::json($evidence)];
+            'pending_until' => $draft['rewards'] ? self::deadlineSort(TaskPeriod::deadline($draft, $cycle[1])) : null,
+            'source' => 'confirmed', 'evidence' => Input::json($evidence)];
         $completion['id'] = $this->db->table('ext_task_completions')->insertGetId($completion);
 
         return (object) $completion;
+    }
+
+    // Undated claims sort last. NULL is reserved for rows with nothing left to collect.
+    private static function deadlineSort(?string $utc): string
+    {
+        return $utc === null ? '9999-12-31 23:59:59' : str_replace(['T', 'Z'], [' ', ''], $utc);
     }
 
     private function settle(User $actor, array $key, object $row, array $draft): object
     {
         $claims = $this->db->table('ext_task_claims');
         $receipt = $key + ['definition_revision' => (int) $row->published_revision, 'claimed_at' => gmdate('Y-m-d H:i:s')];
+        // A previous-period claim made during grace must not demote today's task.
+        $end = TaskPeriod::byKey($draft, $key['period_key'], self::now())[3];
+        $receipt['period_ends_at'] = self::deadlineSort($end ? TaskPeriod::utc($end) : null);
         $receipt['id'] = $claims->insertGetId($receipt);
         $receipt['rewards'] = Input::json($this->grant($actor, $key['user_id'], $draft, (string) $row->publisher_id, 'task_claim', (string) $receipt['id']));
         $claims->where('id', $receipt['id'])->update(['rewards' => $receipt['rewards']]);
+        $this->db->table('ext_task_completions')->where($key)->update(['pending_until' => null]);
         Events::record($this->db, 'tasks.claimed', 'claim:'.$receipt['id'], $key['user_id'], $key['user_id'], 'task:'.$key['task_id'],
             ['task_id' => $key['task_id'], 'claim_id' => (string) $receipt['id'], 'period_key' => $key['period_key']]);
 
@@ -480,26 +533,10 @@ final readonly class Progress
         }
     }
 
-    private static function usesCanvas(array $snapshot): bool
-    {
-        foreach (DomainCondition::sources($snapshot['condition']) as [$kind]) {
-            if ($kind === 'canvas') {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static function canvasWindow(array $window, string $accepted): array
-    {
-        $window['from'] = max($window['from'] ?? '', self::acceptanceStart($accepted));
-        return $window;
-    }
-
-    private static function acceptanceStart(string $accepted): string
+    public static function acceptanceStart(string $accepted): string
     {
         // Posts have second-resolution timestamps. Use the first full second after enrollment.
-        return gmdate('Y-m-d\TH:i:s\Z', (new DateTimeImmutable($accepted.' UTC'))->getTimestamp() + 1);
+        return gmdate('Y-m-d\TH:i:s\Z', (new DateTimeImmutable($accepted, new \DateTimeZone('UTC')))->getTimestamp() + 1);
     }
 
     private static function participationWindow(array $cycle, ?object $participation, array $snapshot): array
@@ -511,28 +548,35 @@ final readonly class Progress
         return $cycle;
     }
 
-    private static function completionBlock(object $row, array $draft, array $cycle, ?object $participation, string $now): ?string
+    private function completionBlock(object $row, array $draft, array $cycle, ?object $participation, string $now): ?string
     {
         $availability = self::availability($row, $draft, $now);
         $closed = $cycle[1]['until'] !== null && $now >= $cycle[1]['until'];
-        if (($availability !== 'open' || $closed) && !($row->enabled && $closed
-            && $availability !== 'upcoming' && self::canRecheckHistory($draft['condition']))) {
+        if (in_array($availability, ['disabled', 'upcoming'], true)
+            || ($cycle[1]['until'] !== null && $cycle[1]['from'] !== null && $cycle[1]['from'] >= $cycle[1]['until'])) {
             return 'task_unavailable';
         }
         if ($draft['participation'] === 'opt_in' && $participation === null) {
             return 'participation_required';
         }
 
+        if ($closed && !$this->registry->schedule($draft['condition'])['historical']) {
+            return 'history_coverage_unverified';
+        }
+
         return $cycle[1]['from'] !== null && $now < $cycle[1]['from'] ? 'criteria_unmet' : null;
     }
 
-    public static function canRecheckHistory(array $condition): bool
+    public static function requireMet(array $result): void
     {
-        return match ($condition['typeKey']) {
-            'wiki.fields_edited', 'tasks.completed_periods' => true,
-            'conditions.combine' => array_all((array) $condition['params']['conditions'], self::canRecheckHistory(...)),
-            default => false,
-        };
+        if ($result['state'] === 'met') {
+            return;
+        }
+        if ($result['state'] === 'unmet') {
+            throw new ApiError('criteria_unmet');
+        }
+
+        throw new ApiError(($result['reasonCode'] ?? null) === 'history_coverage_unverified' ? 'history_coverage_unverified' : 'criteria_unknown');
     }
 
     public function lockSubject(string $subject): void
@@ -552,7 +596,7 @@ final readonly class Progress
             $args = (array) $binding['params'];
             $funding = $snapshot['fundingAccountId'];
             $provider->authorizeFunding($publisher, $args, $funding);
-            $receipt = $provider->grant(new RewardContext($actor, $subject, $funding, $args, $kind, $id, $index + 1));
+            $receipt = $provider->grant(new RewardContext($actor, $subject, $funding, $args, $kind, $id, $index + 1, $publisherId));
             $rewards[] = ['itemNo' => $index + 1, 'typeKey' => $binding['typeKey'], 'status' => 'paid', 'receipt' => (object) $receipt];
         }
 
@@ -567,26 +611,25 @@ final readonly class Progress
         $binding = $snapshot['condition'];
         $provider = $this->registry->find('conditions', $binding['typeKey'], $binding['typeVersion'])['provider'] ?? null;
         $available = $blocked === null && ($draft || self::availability($row, $snapshot, $now) === 'open'
-            || ($row->enabled && $window['until'] !== null && $now >= $window['until'] && self::canRecheckHistory($binding)));
+            || ($row->enabled && $window['until'] !== null && $now >= $window['until'] && $this->registry->schedule($binding)['historical']));
         $optIn = ($snapshot['participation'] ?? null) === 'opt_in';
-        $canvasWindows = [];
-        if ($available && $optIn && self::usesCanvas($snapshot)) {
-            if ($participation !== null) {
-                $canvasWindows[$participation->user_id] = self::canvasWindow($window, $participation->accepted_at);
+        $acceptedFrom = [];
+        if ($available && $optIn) {
+            if ($participation) {
+                $acceptedFrom[$participation->user_id] = self::acceptanceStart($participation->accepted_at);
+            } elseif ($draft) {
+                $available = false;
+                $blocked = 'participation_required';
             } else {
                 $accepted = $this->db->table('ext_task_participations')->where('task_id', $row->id)
                     ->where('period_key', $period)->whereIn('user_id', $subjects);
-                if ($formal) {
-                    $accepted->sharedLock();
-                }
-                foreach ($accepted->pluck('accepted_at', 'user_id') as $subject => $time) {
-                    $canvasWindows[$subject] = self::canvasWindow($window, $time);
+                foreach (($formal ? $accepted->sharedLock() : $accepted)->pluck('accepted_at', 'user_id') as $id => $time) {
+                    $acceptedFrom[$id] = self::acceptanceStart($time);
                 }
             }
         }
-        $acceptedFrom = $optIn && $participation ? [(string) $participation->user_id => self::acceptanceStart($participation->accepted_at)] : [];
         $batch = new ConditionBatch($actor, $subjects, (string) $row->id, $row->mode, (array) $binding['params'], $period, $window, $now, $formal, $anchors,
-            $optIn, isset($row->policy_snapshot) && !$draft ? Input::decode($row->policy_snapshot) : null, $canvasWindows, $snapshot['timeZone'], $acceptedFrom);
+            $optIn, isset($row->policy_snapshot) && !$draft ? Input::decode($row->policy_snapshot) : null, $snapshot['timeZone'], $acceptedFrom);
         $results = $available && $provider ? $provider->evaluateMany($batch) : [];
         $output = [];
         foreach ($subjects as $id) {
@@ -596,7 +639,7 @@ final readonly class Progress
                 $state = 'unknown';
             }
             $output[$id] = ['definitionId' => (string) $row->id, 'definitionRevision' => $draft ? null : (int) $row->published_revision,
-                'periodKey' => $period, 'window' => $window, 'asOf' => $now, 'state' => $state, 'progress' => $result['progress'] ?? null,
+                'periodKey' => $period, 'window' => $window, 'asOf' => $batch->asOf, 'state' => $state, 'progress' => $result['progress'] ?? null,
                 'reasonCode' => $result['reasonCode'] ?? $blocked ?? ($available ? ($provider ? null : 'provider_unavailable') : 'task_unavailable'),
                 ...($formal ? ['evidence' => $result['evidence'] ?? []] : []),
                 'claimable' => !$draft && $row->mode === 'claim' && $available && $state === 'met'];
@@ -620,15 +663,13 @@ final readonly class Progress
             [$enrollment, $completion] = $this->periodRecords($snapshot, $key, $withProgress);
             $claim = $this->db->table('ext_task_claims')->where($key)->first();
             $task['viewer']['claim'] = $claim === null ? null : $this->claimView($claim);
-            if (isset($snapshot['participation'])) {
-                $task['viewer']['participation'] = self::participationView($enrollment);
-                $task['viewer']['completion'] = self::completionView($completion);
-                if ($completion !== null) {
-                    $terms = $this->completionTerms($completion, $row, $snapshot);
-                    $task['rewards'] = $this->definitions->rewardLabels($terms['rewards']);
-                    $task['claimUntil'] = TaskPeriod::deadline($terms, Input::decode($completion->fact_window));
-                    $task['claimClosed'] = $task['claimUntil'] !== null && $now >= $task['claimUntil'];
-                }
+            $task['viewer']['participation'] = self::participationView($enrollment);
+            $task['viewer']['completion'] = self::completionView($completion);
+            if ($completion !== null) {
+                $terms = $this->completionTerms($completion, $row, $snapshot);
+                $task['rewards'] = $this->definitions->rewardLabels($terms['rewards']);
+                $task['claimUntil'] = TaskPeriod::deadline($terms, Input::decode($completion->fact_window));
+                $task['claimClosed'] = $task['claimUntil'] !== null && $now >= $task['claimUntil'];
             }
         }
         $previousKey = null;
@@ -648,8 +689,8 @@ final readonly class Progress
         $canCheck = $task['viewer'] !== null && $row->enabled && !isset($task['viewer']['claim']) && !isset($task['viewer']['completion'])
             && (($task['participation'] ?? null) !== 'opt_in' || $enrollment !== null)
             && (($cycle[0] === $current[0] && $task['availability'] === 'open' && !$closed)
-                || (isset($snapshot['participation']) && $closed && $task['availability'] !== 'upcoming'
-                    && self::canRecheckHistory($snapshot['condition'])));
+                || ($closed && $task['availability'] !== 'upcoming'
+                    && $this->registry->schedule($snapshot['condition'])['historical']));
 
         $view = $task + ['selectedPeriodKey' => $cycle[0], 'currentPeriodKey' => $current[0], 'previousPeriodKey' => $previousKey,
             'window' => self::participationWindow($cycle, $enrollment, $snapshot)[1], 'canCheck' => $canCheck,
@@ -675,13 +716,11 @@ final readonly class Progress
         $item = $this->baseView($row, $snapshot, $now) + array_intersect_key($snapshot, array_flip(['period', 'startsAt', 'endsAt', 'timeZone']));
         $item['display'] = ['groupKey' => $row->display_group, 'position' => (int) $row->display_position];
         $item['viewer'] = $subject === null ? null : ['periodKey' => $cycle[0], 'claim' => null];
-        if (isset($snapshot['participation'])) {
-            $item['participation'] = $snapshot['participation'];
-            $item['claimUntil'] = TaskPeriod::deadline($snapshot, $cycle[1]);
-            $item['claimClosed'] = $item['claimUntil'] !== null && $now >= $item['claimUntil'];
-            if ($subject !== null) {
-                $item['viewer'] += ['participation' => null, 'completion' => null];
-            }
+        $item['participation'] = $snapshot['participation'];
+        $item['claimUntil'] = TaskPeriod::deadline($snapshot, $cycle[1]);
+        $item['claimClosed'] = $item['claimUntil'] !== null && $now >= $item['claimUntil'];
+        if ($subject !== null) {
+            $item['viewer'] += ['participation' => null, 'completion' => null];
         }
 
         return $item;
@@ -694,7 +733,8 @@ final readonly class Progress
         $now = $asOf ?? self::now();
         $subject ??= $viewer->isGuest() ? null : (string) $viewer->id;
         $periods = [];
-        $tracked = $optIn = [];
+        $previews = [];
+        $optIn = [];
         foreach ($rows as $row) {
             $id = (string) $row->id;
             $ids[] = $id;
@@ -703,11 +743,11 @@ final readonly class Progress
                 $cycle = $period === null ? TaskPeriod::at($snapshot, $now) : TaskPeriod::byKey($snapshot, $period, $now);
                 $periods[$id] = $cycle[0];
                 $items[$id] = $this->taskView($row, $snapshot, $cycle, $subject, $now);
-                if (isset($snapshot['participation'])) {
-                    $tracked[] = $id;
-                    if ($snapshot['participation'] === 'opt_in') {
-                        $optIn[] = $id;
-                    }
+                if ($subject !== null && $items[$id]['availability'] === 'open' && !$row->policy_snapshot) {
+                    $previews[$id] = [$snapshot['condition'], $cycle[1]];
+                }
+                if ($snapshot['participation'] === 'opt_in') {
+                    $optIn[] = $id;
                 }
             } else {
                 $items[$id] = $this->baseView($row, $snapshot, $now);
@@ -731,17 +771,17 @@ final readonly class Progress
                         }
                     }
                 }
-                if ($tracked !== []) {
-                    foreach ($this->db->table('ext_task_completions')->where('user_id', $subject)->whereIn('task_id', $tracked)
-                        ->whereIn('period_key', array_unique($periods))->get(self::COMPLETION) as $record) {
-                        if ($periods[$record->task_id] === $record->period_key) {
-                            $items[$record->task_id]['viewer']['completion'] = self::completionView($record);
-                        }
+                foreach ($this->db->table('ext_task_completions')->where('user_id', $subject)->whereIn('task_id', $ids)
+                    ->whereIn('period_key', array_unique($periods))->get(self::COMPLETION) as $record) {
+                    if ($periods[$record->task_id] === $record->period_key) {
+                        $items[$record->task_id]['viewer']['completion'] = self::completionView($record);
                     }
                 }
+                $this->listProgress->populate($viewer, $items, $previews, $now);
             } else {
                 foreach ($this->db->table('ext_achievement_awards')->where('user_id', $subject)->whereIn('achievement_id', $ids)->get() as $award) {
-                    $items[$award->achievement_id]['award'] = Achievements::view($award, $viewer->hasPermission('local-ext.achievements.award'));
+                    $items[$award->achievement_id]['award'] = Achievements::view($award, $viewer->hasPermission('local-ext.achievements.award'))
+                        + ['definitionRevision' => (int) $award->definition_revision];
                 }
             }
         }

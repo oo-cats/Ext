@@ -36,20 +36,29 @@
       const name = this.attrs.notification.fromUser()?.displayName();
       return name ? `${name}等 ${group.length} 人赞了你的帖子` : `${group.length} 人赞了你的帖子`;
     });
-    override(Component.prototype, 'markAsRead', function (original) {
-      const group = likeGroups.get(this.attrs.notification);
-      original();
+    override(Component.prototype, 'markAsRead', async function (original) {
+      const notice = this.attrs.notification;
       const user = app.session.user;
-      if (!group || !user) return;
-      for (const notification of group.slice(1)) {
-        if (notification.isRead() || reading.has(notification)) continue;
-        reading.add(notification);
-        user.pushAttributes({ unreadNotificationCount: Math.max(0, (user.unreadNotificationCount() ?? 0) - 1) });
-        notification.save({ isRead: true }).catch(() => {
-          if (app.session.user === user && !notification.isRead()) {
-            user.pushAttributes({ unreadNotificationCount: (user.unreadNotificationCount() ?? 0) + 1 });
-          }
-        }).finally(() => reading.delete(notification));
+      if (notice.isRead() || reading.has(notice)) return;
+      const group = likeGroups.get(notice);
+      if (!group || !user) return original();
+      group.forEach(item => reading.add(item));
+      try {
+        // Core reads all likes on this post in one PATCH and restores the first model on failure.
+        await notice.save({ isRead: true });
+        if (app.session.user !== user) return;
+        for (const item of group) {
+          if (!item.isRead()) item.pushAttributes({ isRead: true });
+        }
+        const count = notice.attribute('extUnreadNotificationCount');
+        if (Number.isInteger(count)) {
+          user.pushAttributes({ unreadNotificationCount: Math.min(count, user.unreadNotificationCount() ?? count) });
+        }
+        m.redraw();
+      } catch {
+        // Flarum reports the request error. Other rows and the counter are still unchanged.
+      } finally {
+        group.forEach(item => reading.delete(item));
       }
     });
   }

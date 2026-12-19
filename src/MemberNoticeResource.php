@@ -33,6 +33,6 @@ final class MemberNoticeResource extends AbstractDatabaseResource
 
     public function scope(Builder $query, Context $context): void
     {
-        $query->where('user_id', $context->getActor()->id);
+        $query->where('user_id', $context->getActor()->id)->whereVisibleTo($context->getActor());
     }
 }

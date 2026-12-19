@@ -7,9 +7,10 @@ namespace Local\Ext\Posts;
 use Illuminate\Database\ConnectionInterface;
 use Local\Ext\Tasks\ActivityCount;
 use Local\Ext\Tasks\ConditionBatch;
+use Local\Ext\Tasks\ConditionSchedule;
 use Local\Ext\Tasks\TaskCondition;
 
-final readonly class SentTipCount implements TaskCondition
+final readonly class SentTipCount implements TaskCondition, ConditionSchedule
 {
     public const TYPE = 'posts.sent_tip_count';
 
@@ -17,10 +18,15 @@ final readonly class SentTipCount implements TaskCondition
 
     public function definition(): array
     {
-        return ['typeKey' => self::TYPE, 'typeVersion' => 1, 'label' => '送出的帖子打赏次数',
+        return ['typeKey' => self::TYPE, 'typeVersion' => 1, 'readableProgress' => true, 'label' => '送出的帖子打赏次数',
             'paramsSchema' => ['type' => 'object', 'properties' => [
                 'minimum' => ActivityCount::minimum('最低成功打赏次数'), ...ActivityCount::timeFields(),
             ], 'required' => ['minimum'], 'additionalProperties' => false]];
+    }
+
+    public function schedule(array $params): array
+    {
+        return ['sources' => [], 'periodic' => false, 'historical' => true];
     }
 
     public function evaluateMany(ConditionBatch $batch): array

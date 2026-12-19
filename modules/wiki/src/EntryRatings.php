@@ -14,42 +14,40 @@ final readonly class EntryRatings
 {
     public function __construct(private ConnectionInterface $db) {}
 
-    public function summary(Discussion $entry, User $actor): ?array
+    /** Public statistics keyed by discussion ID. The caller supplies visible Wiki entries. */
+    public function summaries(array $ids): array
     {
-        if (!$this->enabled($entry)) {
-            return null;
+        $ids = array_values(array_unique($ids));
+        if ($ids === []) {
+            return [];
         }
-        $counts = $this->db->table('ext_wiki_votes')->where('discussion_id', $entry->id)
-            ->selectRaw('score, COUNT(*) AS votes')
-            ->when(!$actor->isGuest(), static fn ($votes) => $votes->selectRaw(
-                'MAX(CASE WHEN user_id = ? THEN 1 ELSE 0 END) AS own_vote', [$actor->id]
-            ))
-            ->groupBy('score')->get()->keyBy('score');
-        $count = 0;
-        $sum = 0;
-        $squares = 0;
-        $own = null;
-        $histogram = [];
-        foreach (range(1, 10) as $score) {
-            $group = $counts->get($score);
-            $votesAtScore = (int) ($group->votes ?? 0);
-            $count += $votesAtScore;
-            $sum += $score * $votesAtScore;
-            $squares += $score * $score * $votesAtScore;
-            $histogram[] = $votesAtScore;
-            if ((int) ($group->own_vote ?? 0) === 1) {
-                $own = $score;
+        $groups = $this->db->table('ext_wiki_votes')->whereIntegerInRaw('discussion_id', $ids)
+            ->selectRaw('discussion_id, score, COUNT(*) AS votes')->groupBy('discussion_id', 'score')
+            ->get()->groupBy('discussion_id');
+        $result = [];
+        foreach ($ids as $id) {
+            $count = $sum = $squares = 0;
+            $distribution = array_fill(0, 10, 0);
+            foreach ($groups[$id] ?? [] as $group) {
+                $score = (int) $group->score;
+                $votes = (int) $group->votes;
+                $distribution[$score - 1] = $votes;
+                $count += $votes;
+                $sum += $score * $votes;
+                $squares += $score * $score * $votes;
             }
+            $result[$id] = ['average' => $count ? round($sum / $count, 1) : null, 'count' => $count,
+                'distribution' => $distribution, 'variance' => $count > 1 ? max(0.0, ($squares - $sum * $sum / $count) / ($count - 1)) : null];
         }
+        return $result;
+    }
 
-        return [
-            'myScore' => $own,
-            'canRate' => !$actor->isGuest(),
-            'average' => $count > 0 ? round($sum / $count, 1) : null,
-            'count' => $count,
-            'distribution' => $histogram,
-            'variance' => $count > 1 ? max(0.0, ($squares - $sum * $sum / $count) / ($count - 1)) : null,
-        ];
+    public function viewerState(Discussion $entry, User $actor): array
+    {
+        $score = $actor->isGuest() ? null : $this->db->table('ext_wiki_votes')
+            ->where(['discussion_id' => $entry->id, 'user_id' => $actor->id])->value('score');
+
+        return ['myScore' => $score === null ? null : (int) $score, 'canRate' => !$actor->isGuest() && $this->enabled($entry)];
     }
 
     public function save(Discussion $entry, User $actor, array $input): void

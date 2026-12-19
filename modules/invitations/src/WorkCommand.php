@@ -25,6 +25,7 @@ final class WorkCommand extends AbstractCommand
         $result = $this->rewards->work(max(1, min(100, (int) $this->input->getOption('limit'))));
         $this->output->writeln(sprintf('Confirmed %d, paid %d, deferred %d, blocked %d', ...array_values($result)));
 
+        \Local\Ext\Common\Operations::finished('invitations');
         return 0;
     }
 }

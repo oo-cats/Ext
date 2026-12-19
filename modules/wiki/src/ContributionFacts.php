@@ -19,28 +19,40 @@ final readonly class ContributionFacts
         }
     }
 
-    public function anchor(string $entry, string $subject): string
+    public function anchor(string $entry, string $subject, bool $body = false): string
     {
-        return (string) ($this->db->table('ext_lua_wiki_contributions')->where([
+        return (string) ($this->db->table($body ? 'ext_wiki_body_contributions' : 'ext_lua_wiki_contributions')->where([
             'discussion_id' => $entry, 'user_id' => $subject,
         ])->orderByDesc('id')->sharedLock()->first(['id'])->id ?? 0);
     }
 
-    public function first(User $actor, string $entry, string $subject, array $window, string $asOf, string $after, bool $formal): ?string
+    /** @param array{fields?: string, body?: string} $after Contribution IDs captured at enrollment. */
+    public function counts(User $actor, string $entry, string $subject, array $window, string $asOf, array $after, bool $formal): array
     {
         $member = $subject === (string) $actor->id ? $actor : User::query()->whereVisibleTo($actor)->find($subject);
         if ($member === null || !WikiPost::browsableDiscussions($actor)->whereKey($entry)->exists()
-            || !WikiPost::browsableDiscussions($member)->whereKey($entry)->exists()) {
+            || ($member !== $actor && !WikiPost::browsableDiscussions($member)->whereKey($entry)->exists())) {
             throw new ApiError('criteria_unknown');
         }
-        $query = $this->db->table('ext_lua_wiki_contributions')->where('discussion_id', $entry)->where('user_id', $subject)
+
+        $result = [];
+        foreach ($after as $kind => $anchor) {
+            $result[$kind] = $this->count($entry, $subject, $window, $asOf, $anchor, $formal, $kind === 'body');
+        }
+
+        return $result;
+    }
+
+    private function count(string $entry, string $subject, array $window, string $asOf, string $after, bool $formal, bool $body): array
+    {
+        $query = $this->db->table($body ? 'ext_wiki_body_contributions' : 'ext_lua_wiki_contributions')->where('discussion_id', $entry)->where('user_id', $subject)
             ->where('id', '>', $after)->where('occurred_at', '<=', self::sqlTime($asOf))
             ->when($window['from'], fn ($q, $value) => $q->where('occurred_at', '>=', self::sqlTime($value)))
             ->when($window['until'], fn ($q, $value) => $q->where('occurred_at', '<', self::sqlTime($value)))
-            ->orderBy('id');
-        $row = ($formal ? $query->sharedLock() : $query)->first(['id']);
+            ->selectRaw('COUNT(*) AS amount, MAX(id) AS last_id');
+        $row = ($formal ? $query->sharedLock() : $query)->first();
 
-        return $row === null ? null : (string) $row->id;
+        return ['count' => (int) $row->amount, 'lastId' => (string) ($row->last_id ?? 0)];
     }
 
     private static function sqlTime(string $value): string

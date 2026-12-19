@@ -13,14 +13,14 @@
   const form = ({ className = '', legend, fields, busy, canSave, canWithdraw, status, error, save, withdraw }) =>
     m('form.ExtRating-form', { className, onsubmit: event => {
       event.preventDefault();
-      if (canSave && !busy) save();
+      if (save && canSave && !busy) save();
     } }, [
       m('fieldset', { disabled: busy }, [
         m('legend.sr-only', legend),
         fields,
         m('.ExtRating-actions', [
           m('span', { role: 'status' }, busy ? '正在保存…' : status),
-          m('button.Button.Button--primary[type=submit]', { disabled: !canSave }, '保存评分'),
+          save ? m('button.Button.Button--primary[type=submit]', { disabled: !canSave }, '保存评分') : null,
           canWithdraw ? m('button.Button.Button--link[type=button]', { onclick: withdraw }, '撤回评分') : null,
         ]),
       ]),

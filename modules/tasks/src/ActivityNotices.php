@@ -127,14 +127,14 @@ final readonly class ActivityNotices
         $amounts = [];
         foreach ($rewards as $reward) {
             $params = (array) ($settled ? $reward['receipt'] : $reward['params']);
-            $amounts[] = $reward['typeKey'] === 'currency.credit' ? $params : [];
+            $amounts[] = $reward['typeKey'] === 'currency.credit' ? $params : ['label' => $params['label'] ?? '奖励'];
         }
         $ids = array_column(array_slice($amounts, 0, 2), 'currencyId');
         $currencies = $ids === [] ? [] : $this->db->table('ext_currencies')->whereIn('id', $ids)->get(['id', 'name', 'scale'])->keyBy('id');
         $labels = [];
         foreach (array_slice($amounts, 0, 2) as $params) {
             $currency = isset($params['currencyId']) ? ($currencies[$params['currencyId']] ?? null) : null;
-            $labels[] = $currency === null ? '奖励' : DisplayAmount::format((string) $params['amount'], (int) $currency->scale).' '.$currency->name;
+            $labels[] = $currency === null ? ($params['label'] ?? '奖励') : DisplayAmount::format((string) $params['amount'], (int) $currency->scale).' '.$currency->name;
         }
 
         return implode('、', $labels).(count($rewards) > 2 ? '等 '.count($rewards).' 项' : '');

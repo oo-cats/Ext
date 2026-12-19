@@ -1,31 +1,14 @@
 (() => {
   'use strict';
 
-  let resources;
-
-  function chunk(name) {
-    const path = 'local-ext/common/' + name;
-    const manifest = JSON.parse(document.getElementById('flarum-rev-manifest')?.textContent || '{}');
-    return app.forum.attribute('jsChunksBaseUrl') + '/' + path + '?v=' + (manifest['js/' + path] ?? '1');
-  }
-
-  function loadCodeEditor() {
-    resources ??= Promise.all([
-      window.grapesjs || new Promise((resolve, reject) => {
-        const script = document.createElement('script');
-        script.src = chunk('grapes.min.js');
-        script.onload = () => window.grapesjs ? resolve(window.grapesjs) : reject(new Error('Code editor unavailable'));
-        script.onerror = () => { script.remove(); reject(new Error('Code editor unavailable')); };
-        document.head.append(script);
-      }),
-      import(chunk('grapes-css.js')),
-    ]).then(([grapesjs, { default: css }]) => {
-      if (!document.getElementById('ext-template-code-styles')) {
-        document.head.append(Object.assign(document.createElement('style'), { id: 'ext-template-code-styles', textContent: css }));
-      }
-      return grapesjs;
-    }).catch(error => { resources = undefined; throw error; });
-    return resources;
+  async function loadCodeEditor() {
+    const { loadModule } = window.ExtCommunity;
+    const [{ default: css }] = await Promise.all([loadModule('grapes-css.js'), loadModule('grapes.min.js')]);
+    if (!window.grapesjs) throw new Error('Code editor unavailable');
+    if (!document.getElementById('ext-template-code-styles')) {
+      document.head.append(Object.assign(document.createElement('style'), { id: 'ext-template-code-styles', textContent: css }));
+    }
+    return window.grapesjs;
   }
 
   function setLocation(state) {

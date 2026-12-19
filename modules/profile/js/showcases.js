@@ -9,17 +9,8 @@
   };
   const styleSheets = new WeakMap();
   const renderers = new Map();
-  let paletteModule;
-
   function paletteTools() {
-    if (!paletteModule) {
-      const frontend = app.routes.user ? 'forum' : 'admin';
-      const chunk = 'local-ext/' + frontend + '/profile-palette.js';
-      const manifest = JSON.parse(document.getElementById('flarum-rev-manifest')?.textContent || '{}');
-      paletteModule = import(`${app.forum.attribute('jsChunksBaseUrl')}/${chunk}?v=${manifest['js/' + chunk] ?? '1'}`)
-        .catch(error => { paletteModule = undefined; throw error; });
-    }
-    return paletteModule;
+    return window.ExtCommunity.loadModule('profile-palette.js', app.routes.user ? 'forum' : 'admin');
   }
 
   function paletteStyle(palette, roles) {
@@ -38,8 +29,9 @@
     const { radius, gap, background } = profile?.appearance ?? {};
     if (radius !== undefined) style['--ext-profile-radius'] = radius + 'px';
     if (gap !== undefined) style['--ext-profile-gap'] = gap + 'px';
-    if (background) style['--ext-profile-page-image'] = `url(${JSON.stringify(attachmentUrl(background.imageId))})`;
-    return { style, 'data-palette': profile?.palette ?? 'forum', 'data-profile-background': background ? '' : undefined };
+    if (background?.imageId) style['--ext-profile-page-image'] = `url(${JSON.stringify(attachmentUrl(background.imageId))})`;
+    return { style, 'data-palette': profile?.palette ?? 'forum', 'data-profile-background': background ? '' : undefined,
+      'data-background-art': background?.art };
   }
 
   function paletteAccent(profile, mode) {
@@ -83,7 +75,7 @@
     recent: { title: '近期发帖', config: () => ({ source: 'recent', count: 4, scope: 'all', ids: [] }) },
     wiki: { title: 'Wiki 精选', config: () => ({ ids: [] }) },
     'wiki-collection': { title: '我的收藏', config: () => ({ scope: 'favorite', count: 6 }) },
-    'anime-grid': { title: '动画九宫格', config: () => ({ slots: [] }) },
+    'anime-grid': { title: 'Wiki 九宫格', config: () => ({ slots: [] }) },
     achievements: { title: '成就', config: () => ({ source: 'recent', count: 4, ids: [] }) },
     gallery: { title: '图集', config: () => ({ images: [], captions: {} }) },
     music: { title: '音乐', config: () => ({ ids: [] }) },
@@ -91,9 +83,6 @@
     custom: { title: '自定义展柜', config: () => ({}) },
   };
   const core = path => flarum.reg.get('core', path);
-  const api = (path, method = 'GET', body) => app.request({
-    url: app.forum.attribute('apiUrl') + '/ext/' + path, method, body, background: true, errorHandler() {},
-  });
   const button = (label, onclick, attrs = {}) => m('button.Button', { type: 'button', onclick, ...attrs }, label);
   const attachmentUrl = id => app.forum.attribute('apiUrl') + '/ext/attachments/images/' + id;
   const findItem = (items, id) => items?.find(entry => String(entry.id) === String(id));
@@ -145,6 +134,7 @@
       : app.route('discussion.near', { id: post.discussionId, near: post.number });
 
     function cover(profile) {
+      if (profile?.appearance?.coverArt) return m('span.ExtProfile-cover', { 'data-profile-art': profile.appearance.coverArt });
       return profile?.cover ? m('img.ExtProfile-cover', { src: attachmentUrl(profile.cover), alt: '', decoding: 'async' }) : null;
     }
 
@@ -351,17 +341,17 @@
     function animeGrid(card, editing) {
       const labels = animeLabels(card);
       const labeledRows = [0, 3, 6].map(start => labels.slice(start, start + 3).some(Boolean));
-      return m('ol.ExtProfile-animeGrid', { 'aria-label': '动画九宫格' }, animeSlots(labels, card.items ?? []).map(({ label, item }, index) => {
+      return m('ol.ExtProfile-animeGrid', { 'aria-label': 'Wiki 九宫格' }, animeSlots(labels, card.items ?? []).map(({ label, item }, index) => {
         const children = [
           m('.ExtProfile-animeCover', media(item ?? {}, 'film')),
           label ? m('span.ExtProfile-animeLabel', { ...part('meta'), title: label }, label) : null,
           item ? m('span.ExtProfile-animeTitle', part('item-title'), item.title) : null,
         ];
-        const title = label ? `${label} · ${item?.title ?? '未选动画'}` : `第 ${index + 1} 格 · ${item?.title ?? '未选动画'}`;
+        const title = label ? `${label} · ${item?.title ?? '未选条目'}` : `第 ${index + 1} 格 · ${item?.title ?? '未选条目'}`;
         return m('li', { key: index, ...part('item'), className: labeledRows[Math.floor(index / 3)] ? 'has-slot-labels' : undefined }, item && !editing
           ? m(Link, { className: 'ExtProfile-animeTile', 'aria-label': title, href: app.route('discussion', { id: item.id }) }, children)
           : m('.ExtProfile-animeTile', [label ? null : m('span.sr-only', `第 ${index + 1} 格`),
-            ...children, item ? null : m('span.sr-only', '未选动画')]));
+            ...children, item ? null : m('span.sr-only', '未选条目')]));
       }));
     }
 
@@ -408,7 +398,7 @@
       }
       const items = card.items ?? card.posts ?? [];
       if (card.type === 'anime-grid') return items.length ? animeGrid(card, editing)
-        : empty(editor ? '在内容设置中为九宫格选择动画。' : '还没有选入九宫格的动画。');
+        : empty(editor ? '在内容设置中选择带收藏组件的 Wiki 条目。' : '九宫格中暂无可见条目。');
       if (card.type === 'wiki' || card.type === 'wiki-collection') {
         return items.length ? wikiShelf(items, editing) : empty(card.type === 'wiki-collection'
           ? '这个范围内暂无可见收藏。' : editor ? '选择要展示的 Wiki 条目。' : '暂无可见 Wiki 条目。');
@@ -554,133 +544,6 @@
       ]);
     }
 
-    class ImagePicker extends Modal {
-      oninit(vnode) {
-        super.oninit(vnode);
-        this.q = '';
-        this.files = [];
-        this.selected = new Set(this.attrs.selected ?? []);
-        this.knownFiles = new Map();
-        this.load();
-      }
-
-      title() { return this.attrs.title; }
-      className() { return 'ExtProfile-picker' + (this.attrs.multiple ? ' ExtProfile-picker--multiple' : ''); }
-
-      onremove(vnode) {
-        this.attrs.onDismiss?.();
-        super.onremove?.(vnode);
-      }
-
-      async load(cursor) {
-        if (this.loading) return;
-        this.loading = true;
-        this.error = false;
-        try {
-          const query = new URLSearchParams({ kind: 'image', state: 'active', limit: '12' });
-          if (this.q.trim()) query.set('q', this.q.trim());
-          if (cursor) query.set('cursor', cursor);
-          const { data, meta } = await api('attachments?' + query);
-          this.files = cursor ? this.files.concat(data) : data;
-          if (this.attrs.multiple) {
-            for (const file of data) {
-              if (this.selected.has(file.id)) this.knownFiles.set(file.id, file);
-            }
-          }
-          this.cursor = meta.nextCursor;
-        } catch {
-          this.error = true;
-        } finally {
-          this.loading = false;
-          m.redraw();
-        }
-      }
-
-      async upload(event) {
-        const input = event.currentTarget;
-        const [file] = input.files;
-        input.value = '';
-        if (!file || this.uploading) return;
-        const modal = app.modal.modal;
-        const form = new FormData();
-        form.append('image', file);
-        this.uploading = true;
-        this.uploadError = '';
-        try {
-          const image = await api('attachments/images', 'POST', form);
-          if (app.modal.modal !== modal) return;
-          this.attrs.onpick(image.id);
-          this.hide();
-        } catch (error) {
-          const details = error.response?.errors?.[0];
-          this.uploadError = details?.code === 'attachment_quota_exceeded'
-            ? (details.meta?.kind ? '图片附件空间不足。' : '个人附件总空间不足。')
-            : '上传失败，请检查文件大小和格式。';
-        } finally {
-          this.uploading = false;
-          m.redraw();
-        }
-      }
-
-      content() {
-        const canPick = this.attrs.canPick;
-        return m('.Modal-body', [
-          m('.ExtProfile-tools', [
-            m('input.FormControl', { type: 'search', value: this.q, 'aria-label': '搜索图片', placeholder: '搜索我的图片',
-              oninput: e => { this.q = e.target.value; }, onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); this.load(); } } }),
-            button('搜索', () => this.load(), { disabled: this.loading }),
-            this.attrs.upload ? button(this.uploading ? '正在上传…' : '上传并选用', () => this.fileInput?.click(),
-              { disabled: this.uploading }) : null,
-            this.attrs.upload ? m('input[type=file]', {
-              hidden: true, accept: 'image/jpeg,image/png,image/gif,image/webp,.jpeg,.jpg,.png,.gif,.webp',
-              oncreate: ({ dom }) => { this.fileInput = dom; },
-              onchange: event => this.upload(event),
-            }) : null,
-          ]),
-          this.attrs.imageHint ? m('p.ExtProfile-muted', this.attrs.imageHint) : null,
-          this.uploadError ? m('p[role=alert]', this.uploadError) : null,
-          m('.ExtProfile-pickerGrid', this.files.map(file => {
-            const active = this.selected.has(file.id);
-            const unavailable = canPick && !canPick(file);
-            return button([
-              media({ image: unavailable ? undefined : file.url }), m('span', file.name),
-            ], () => {
-              if (this.attrs.multiple) {
-                if (active) {
-                  this.selected.delete(file.id);
-                  this.knownFiles.delete(file.id);
-                } else if (this.selected.size < this.attrs.limit) {
-                  this.selected.add(file.id);
-                  this.knownFiles.set(file.id, file);
-                }
-              } else {
-                this.attrs.onpick(file.id);
-                this.hide();
-              }
-            }, { key: file.id,
-              className: active ? 'is-selected' : '',
-              'aria-pressed': this.attrs.multiple ? String(active) : undefined,
-              disabled: this.uploading || unavailable || (this.attrs.multiple && !active && this.selected.size >= this.attrs.limit),
-            });
-          })),
-          this.loading ? m(LoadingIndicator) : null,
-          this.error ? m('p', { role: 'alert' }, '图片加载失败，请重试。') : null,
-          !this.loading && !this.error && !this.files.length ? m('p', '没有找到图片。') : null,
-          !this.loading && !this.error && canPick && this.files.length && !this.files.some(canPick)
-            ? m('p.ExtProfile-muted', this.cursor ? '当前列表没有合适的图片，可以继续加载或尝试搜索。' : '没有符合要求的图片。') : null,
-          this.cursor ? button('加载更多', () => this.load(this.cursor), { disabled: this.loading }) : null,
-          this.attrs.multiple ? m('.ExtProfile-pickerFooter', [
-            m('span[role=status]', `已选 ${this.selected.size} / ${this.attrs.limit} 张`),
-            button('确认选中', () => {
-              const ids = [...this.selected];
-              this.attrs.onpick(ids, ids.map(id => this.knownFiles.get(id)).filter(Boolean));
-              this.hide();
-            }, { className: 'Button--primary' }),
-          ]) : null,
-        ]);
-      }
-    }
-
     const sampleItem = { id: '1', discussionId: '1', number: 1, title: '一条展柜内容示例',
       description: '用于预览排版的简短说明。', time: '2026-01-01T00:00:00Z', meta: '公开示例', trackCount: 8, icon: 'star' };
     window.ExtShowcases = {
@@ -693,7 +556,7 @@
         config.fields = [{ label: '兴趣', value: '阅读与绘画' }];
         const card = { id: 'sample', type, config, sample: true, palette: 'forum', width: 'full', appliedStyleId: style.id,
           title: templates[type].label, items: [sampleItem, { ...sampleItem, id: '2', title: '一条稍长的样例标题，便于检查换行效果' }] };
-        if (type === 'anime-grid') card.items = [{ ...sampleItem, slot: 0 }, { ...sampleItem, id: '2', slot: 4, title: '一部标题稍长的动画作品' }];
+        if (type === 'anime-grid') card.items = [{ ...sampleItem, slot: 0 }, { ...sampleItem, id: '2', slot: 4, title: '一个标题稍长的 Wiki 条目' }];
         if (type === 'wiki-collection') card.items = window.ExtTemplatePreview.sampleCollection;
         if (!homePalette) card.styleAppearance = { scheme: 'original' };
         if (style.showcaseTemplate?.assetUrl) {
@@ -709,7 +572,7 @@
         return m('.ExtProfile.ExtShowcase-sample', { 'data-theme': theme === 'forum' ? undefined : theme },
           board({ palette: homePalette || 'forum', cards: [card], styles: { [style.id]: style } }, null, null, true, theme));
       },
-      paletteTools, ImagePicker, board, cover, types, collectionScopes, showcaseTemplates, templateKey, compatible, shellAttrs,
+      paletteTools, board, cover, types, collectionScopes, showcaseTemplates, templateKey, compatible, shellAttrs,
       paletteAccent, canFollowHome, thumbnailUrl,
     };
 

@@ -1,0 +1,40 @@
+@media (min-width: 768px) {
+  .ExtWiki-fieldsModal.Modal { margin-block: 5dvh; }
+}
+.ExtWiki-fieldsBody {
+  max-height: calc(90dvh - 90px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  gap: 14px;
+  color: var(--text-color);
+}
+.ExtWiki-fieldsBody fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
+.ExtWiki-fieldsBody .FormControl { width: 100%; }
+.ExtWiki-fieldGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin-bottom: 10px;
+}
+.ExtWiki-field { min-width: 0; }
+.ExtWiki-field:has(#ext-field-summary) { grid-column: ~"1 / -1"; }
+.ExtWiki-field > div { display: flex; align-items: center; justify-content: space-between; min-height: 34px; }
+.ExtWiki-field label { margin: 0; font-weight: 600; }
+.ExtWiki-field .Button--link { padding: 5px; font-size: 13px; }
+.ExtWiki-field textarea { resize: vertical; min-height: 72px; }
+.ExtWiki-field #ext-field-summary { min-height: 100px; }
+.ExtWiki-fieldActions {
+  display: flex; justify-content: flex-end; gap: 8px;
+  background: var(--control-bg); position: sticky; bottom: 0;
+  padding-block: 10px; border-top: 1px solid var(--body-bg);
+}
+.ExtWiki-fieldsBody [role=alert] {
+  position: sticky; top: 0; margin: 0; padding-block: 8px; z-index: 1;
+  color: var(--error-color); background: var(--control-bg);
+}
+@media (max-width: 560px) {
+  .ExtWiki-fieldGrid { grid-template-columns: minmax(0, 1fr); }
+  .ExtWiki-fieldsBody .Button { min-height: 42px; }
+  .ExtWiki-fieldsBody .FormControl { font-size: 16px; }
+}

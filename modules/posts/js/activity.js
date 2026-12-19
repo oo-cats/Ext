@@ -21,6 +21,33 @@
     const Modal = reg.get('core', 'common/components/Modal');
     const extractText = reg.get('core', 'common/utils/extractText');
 
+    const attachmentReports = new WeakMap();
+    const Dropdown = reg.get('core', 'common/components/Dropdown');
+    function reportOptions(post) {
+      if (!app.session.user || !window.extOperations) return null;
+      const html = post.contentHtml() ?? '';
+      let cached = attachmentReports.get(post);
+      if (!cached || html !== cached.html) {
+        const ids = new Map();
+        if (html.includes('/ext/attachments/')) {
+          for (const match of html.matchAll(/\/ext\/attachments\/(images|documents|audio)\/([a-f0-9]{32})\b/g)) {
+            ids.set(match[2], { images: '图片', documents: '文件', audio: '音频' }[match[1]]);
+          }
+        }
+        attachmentReports.set(post, cached = { html, ids });
+      }
+      const styleId = post.attribute('extPostTheme')?.versionId;
+      if (!styleId && !cached.ids.size) return null;
+      const choices = Array.from(cached.ids, ([id, label], index) => m(Button, {
+        icon: 'fas fa-paperclip', onclick: () => window.extOperations.report('attachment', id, null),
+      }, '举报' + label + (cached.ids.size > 1 ? ' ' + (index + 1) : '')));
+      if (styleId) choices.push(m(Button, {
+        icon: 'fas fa-palette', onclick: () => window.extOperations.report('style', styleId, null),
+      }, '举报帖子样式'));
+      return m(Dropdown, { buttonClassName: 'Button Button--link Button--icon ExtPosts-actionIcon',
+        menuClassName: 'Dropdown-menu--right', icon: 'far fa-flag', caretIcon: '', accessibleToggleLabel: '举报附件或样式' }, choices);
+    }
+
     class ActivityModal extends Modal {
       oninit(vnode) {
         super.oninit(vnode);
@@ -210,12 +237,15 @@
             this.tipError ? m('p[role=alert]', this.tipError) : null,
             this.tipNotice ? m('p[role=status]', this.tipNotice) : null,
           ] : null,
-          this.summary ? m('h3', '最近活动') : null,
+          this.summary ? m('h3', ['最近活动', this.summary.tipCount ? m('small', ' · 打赏 ' + this.summary.tipCount + ' 次') : null]) : null,
           this.items.length ? m('ol.ExtPosts-activityList', this.items.map(item => m('li', { key: item.kind + ':' + item.id }, [
             m('strong', item.author ?? '论坛用户'), ' · ',
             item.kind === 'rating' ? item.score + ' 分' : '打赏 ' + formatAmount(item.amount, item.currency.scale) + ' ' + item.currency.name,
             m('time', { datetime: item.occurredAt }, new Date(item.occurredAt).toLocaleString()),
-            item.reason ? m('p', item.reason) : null,
+            item.reason ? m('p', [item.reason, app.session.user && window.extOperations && m('button.Button.Button--link[type=button]', {
+              title: '举报留言', 'aria-label': '举报留言', onclick: () => window.extOperations.report(item.kind,
+                item.kind === 'rating' ? this.post.id() + ':' + item.id : item.id, item.reasonVersion),
+            }, m('i.icon.far.fa-flag', { 'aria-hidden': 'true' }))]) : null,
           ]))) : this.summary && !this.loading ? m('p', '暂无评分或打赏。') : null,
           this.loading ? m('p[role=status]', '正在读取…') : null,
           this.listError ? m('p[role=alert]', this.listError) : null,
@@ -240,6 +270,8 @@
             'aria-pressed': String(liked),
           }));
         }
+        const reports = reportOptions(post);
+        if (reports) items.add('ext-file-reports', reports, -14);
         const activity = post.attribute('extPostActivity');
         if (!activity) return;
         const open = mode => event => {
@@ -258,7 +290,13 @@
         }
         if (activity.canTip || activity.tipCount || pendingTips.has(app.session.user?.id() + ':' + post.id())) {
           const label = activity.tipCount ? '打赏（' + activity.tipCount + '）' : '打赏';
-          items.add('ext-post-tip', m('button.Button.Button--link.ExtPosts-tipButton[type=button]', { onclick: open('tip') }, label), -13);
+          items.add('ext-post-tip', m(Button, {
+            className: 'Button Button--icon ExtPosts-actionIcon ExtPosts-tipButton',
+            icon: 'fas fa-coins',
+            title: label,
+            'aria-label': label,
+            onclick: open('tip'),
+          }), -13);
         }
       });
     });

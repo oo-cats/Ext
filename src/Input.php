@@ -60,6 +60,25 @@ final class Input
         return $value;
     }
 
+    /** @return non-empty-list<string> */
+    public static function ids(mixed $value, string $field, int $max): array
+    {
+        $ids = self::list($value, $field, $max);
+        if (!$ids) {
+            self::bad($field);
+        }
+        $seen = [];
+        foreach ($ids as $index => $id) {
+            $key = self::id($id, $field.'/'.$index);
+            if (isset($seen[$key])) {
+                self::bad($field.'/'.$index);
+            }
+            $seen[$key] = true;
+        }
+
+        return $ids;
+    }
+
     public static function requestId(mixed $value): string
     {
         if (!is_string($value) || !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iD', $value)) {
@@ -135,7 +154,8 @@ final class Input
         if ($value === null) {
             return null;
         }
-        $time = is_string($value) ? \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s\Z', $value, new \DateTimeZone('UTC')) : false;
+        $time = is_string($value) && !str_contains($value, "\0")
+            ? \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s\Z', $value, new \DateTimeZone('UTC')) : false;
         if (!$time || $time->format('Y-m-d\TH:i:s\Z') !== $value) {
             self::bad($field);
         }

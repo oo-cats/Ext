@@ -41,6 +41,8 @@
     let queueRevision = 0;
     let lastState;
     let view = 'collapsed';
+    let openTrack;
+    let focusTrack;
     let starting = false;
     let waiting = false;
     let failed = false;
@@ -48,6 +50,7 @@
     let redrawFrame;
     let history = [];
     let heard = new Set();
+    const unavailable = new Set();
     let loadingInitial = app.forum.attribute('extMusicHasInitialQueue') === true;
 
     const current = () => preview?.track ?? tracks.find(track => track.id === currentId);
@@ -62,6 +65,13 @@
     function render() {
       document.documentElement.classList.toggle('ExtMusic-has-track', Boolean(sourceKey()));
       m.render(host, m(Player));
+      if (focusTrack !== undefined) {
+        const row = host.querySelector('.ExtMusic-track:nth-child(' + (focusTrack + 1) + ')');
+        const more = row?.querySelector('.ExtMusic-more');
+        const focus = more?.offsetWidth ? more : row?.querySelector('.ExtMusic-track-select');
+        (focus ?? host.querySelector('.ExtMusic-queue-toggle'))?.focus();
+        focusTrack = undefined;
+      }
       const state = { currentId, playing: playing(), preview: Boolean(preview), failed, starting, queueSize: tracks.length, queueRevision };
       if (!lastState || Object.keys(state).some(key => state[key] !== lastState[key])) {
         lastState = state;
@@ -183,6 +193,22 @@
       redraw();
     }
 
+    // Browsers collapse HTTP, network and codec failures into one media error.
+    // Probe only our own failed stream, and leave transient failures retryable.
+    async function checkAvailability() {
+      const id = currentId;
+      const url = app.forum.attribute('apiUrl') + '/ext/attachments/audio/' + id;
+      if (!id || preview || current()?.streamUrl !== url || unavailable.has(id)) return;
+      const original = attempt;
+      try {
+        const response = await fetch(url, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin' });
+        if (original !== attempt || id !== currentId || !failed || ![403, 404, 410].includes(response.status)) return;
+        unavailable.add(id);
+        announcement = '当前音频已不可播放';
+        next();
+      } catch { /* A failed connection does not establish that access changed. */ }
+    }
+
     function next(ended = false) {
       if (!ended) ++playIntent;
       if (preview) {
@@ -197,15 +223,19 @@
       }
       let target;
       if (shuffle) {
-        let upcoming = tracks.filter(track => !heard.has(track.id));
+        let upcoming = tracks.filter(track => !unavailable.has(track.id) && !heard.has(track.id));
         if (!upcoming.length && repeat === 'queue') {
           heard = new Set([currentId]);
-          upcoming = tracks.length === 1 ? tracks : tracks.filter(track => track.id !== currentId);
+          upcoming = tracks.filter(track => !unavailable.has(track.id) && (tracks.length === 1 || track.id !== currentId));
         }
         target = upcoming[Math.floor(Math.random() * upcoming.length)];
       } else {
         const index = tracks.findIndex(track => track.id === currentId);
-        target = tracks[index + 1] ?? (repeat === 'queue' ? tracks[0] : null);
+        for (let step = 1; step <= tracks.length; ++step) {
+          if (index + step >= tracks.length && repeat !== 'queue') break;
+          const candidate = tracks[(index + step) % tracks.length];
+          if (!unavailable.has(candidate.id)) { target = candidate; break; }
+        }
       }
       if (target) select(target.id, true);
       else { updateMediaSession(); redraw(); }
@@ -229,9 +259,12 @@
       const index = tracks.findIndex(track => track.id === id);
       if (index < 0) return;
       const [removed] = tracks.splice(index, 1);
+      if (openTrack === id) openTrack = undefined;
+      focusTrack = Math.max(0, Math.min(index, tracks.length - 1));
       ++queueRevision;
       history = history.filter(id => id !== removed.id);
       heard.delete(removed.id);
+      unavailable.delete(removed.id);
       if (removed.id === currentId) {
         ++playIntent;
         const replacement = tracks[index] ?? tracks.at(-1);
@@ -245,6 +278,9 @@
       ++playIntent;
       ++queueRevision;
       tracks = [];
+      openTrack = undefined;
+      focusTrack = 0;
+      unavailable.clear();
       history = [];
       heard.clear();
       if (preview) currentId = undefined;
@@ -256,6 +292,7 @@
       const index = tracks.findIndex(track => track.id === id);
       const other = index + offset;
       if (index < 0 || other < 0 || other >= tracks.length) return;
+      focusTrack = other;
       [tracks[index], tracks[other]] = [tracks[other], tracks[index]];
       ++queueRevision;
       announcement = `《${tracks[other].title}》已移到第 ${other + 1} 项`;
@@ -366,7 +403,9 @@
       }
       if (pending.length) {
         if (replacing) {
+          openTrack = undefined;
           tracks = pending;
+          unavailable.clear();
           history = [];
           heard.clear();
           result.replaced = true;
@@ -402,7 +441,11 @@
     for (const event of ['play', 'playing', 'pause', 'waiting', 'error']) {
       audio.addEventListener(event, () => {
         waiting = event === 'waiting' && !audio.paused;
-        if (event === 'error' && loadedKey && audio.error) failed = true;
+        if (event === 'error' && loadedKey && audio.error) {
+          failed = true;
+          checkAvailability();
+        }
+        if (event === 'playing' && currentId && !preview) unavailable.delete(currentId);
         updateMediaSession();
         redraw();
       });
@@ -418,6 +461,7 @@
 
     function setView(next, focus) {
       view = next;
+      if (next !== 'queue') openTrack = undefined;
       if (focus) host.querySelector(focus)?.focus({ preventScroll: true });
       redraw();
     }
@@ -435,9 +479,18 @@
             onclick: () => { ++playIntent; select(track.id, true); }, title: `播放《${track.title}》`,
             'aria-current': queuePlaying(track.id) ? 'true' : null,
           }, [m('span.ExtMusic-track-number', queuePlaying(track.id) ? icon(playing() ? 'volume-up' : 'play') : index + 1),
-            m('span.ExtMusic-track-meta', [m('strong', track.title), track.artist ? m('small', track.artist) : null])]),
-          control('arrow-up', `上移《${track.title}》`, () => move(track.id, -1), { disabled: index === 0 }),
-          control('arrow-down', `下移《${track.title}》`, () => move(track.id, 1), { disabled: index === tracks.length - 1 }),
+            m('span.ExtMusic-track-meta', [m('strong', track.title), unavailable.has(track.id)
+              ? m('small', '不可播放') : track.artist ? m('small', track.artist) : null])]),
+          control('ellipsis-h', `更多操作《${track.title}》`, () => {
+            openTrack = openTrack === track.id ? undefined : track.id;
+          }, { class: 'ExtMusic-more', 'aria-expanded': String(openTrack === track.id),
+            'aria-controls': 'ext-music-actions-' + index }),
+          m('.ExtMusic-track-actions', { id: 'ext-music-actions-' + index }, [
+            control('arrow-up', `上移《${track.title}》`, () => move(track.id, -1), { disabled: index === 0 }),
+            control('arrow-down', `下移《${track.title}》`, () => move(track.id, 1), { disabled: index === tracks.length - 1 }),
+            app.session.user && window.extOperations ? control('flag', '举报音频《' + track.title + '》',
+              () => window.extOperations.report('attachment', track.id, null)) : null,
+          ]),
           control('times', `移除《${track.title}》`, () => remove(track.id)),
         ]))) : m('p.ExtMusic-empty', loadingInitial ? '正在载入初始列表…' : '从帖子播放单曲或歌单。'),
         m('.ExtMusic-options', [
@@ -476,7 +529,7 @@
         ]),
         m('.ExtMusic-now', [
           m('.ExtMusic-track-meta', [m('strong', { title: track?.title }, track?.title ?? '暂无曲目'),
-            failed ? m('small.ExtMusic-error', { role: 'status' }, '无法播放，点击重试') : status ? m('small', status) : null]),
+            failed ? m('small.ExtMusic-error', { role: 'status' }, unavailable.has(track?.id) ? '不可播放' : '播放失败') : status ? m('small', status) : null]),
           track ? m('.ExtMusic-progress', [
             m('span', time(position())),
             m('input[type=range]', {
@@ -505,7 +558,11 @@
             if (event.key === 'Escape' && expanded) {
               event.preventDefault();
               event.stopPropagation();
-              if (queueOpen) setView('controls', '.ExtMusic-queue-toggle');
+              if (queueOpen && openTrack !== undefined) {
+                focusTrack = tracks.findIndex(track => track.id === openTrack);
+                openTrack = undefined;
+                redraw();
+              } else if (queueOpen) setView('controls', '.ExtMusic-queue-toggle');
               else setView('collapsed', '.ExtMusic-launcher');
             }
           },

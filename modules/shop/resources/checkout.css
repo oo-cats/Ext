@@ -1,0 +1,14 @@
+.ExtShop-checkout .ExtShop-funds {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-block-end: 6px;
+  color: var(--muted-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.ExtShop-checkout .ExtShop-funds strong {
+  color: var(--alert-error-color, var(--text-color));
+}

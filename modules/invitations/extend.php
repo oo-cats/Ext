@@ -34,5 +34,6 @@ return [
         ->get('/ext/{admin:admin}/invitations/{id:[0-9]+}', 'ext.invitations.admin.show', InvitationApi::class)
         ->get('/ext/{admin:admin}/invitations/{action:settings}', 'ext.invitations.admin.settings', InvitationApi::class)
         ->put('/ext/{admin:admin}/invitations/{action:settings}', 'ext.invitations.admin.settings.update', InvitationApi::class)
+        ->post('/ext/{admin:admin}/invitations/{id:[0-9]+}/{action:code-actions}', 'ext.invitations.admin.change', InvitationApi::class)
         ->post('/ext/{admin:admin}/invitations/{id:[0-9]+}/{action:reward-retries}', 'ext.invitations.admin.retry', InvitationApi::class),
 ];

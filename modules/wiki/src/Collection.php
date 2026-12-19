@@ -11,38 +11,77 @@ use Local\Ext\Common\Input;
 
 final readonly class Collection
 {
+    public const TRACKING = ['watch', 'play'];
     public const STATUSES = ['planned', 'watching', 'completed', 'paused', 'dropped'];
     public const FAVORITES = 'favorite';
     public const SHOWCASE_SCOPES = [self::FAVORITES, ...self::STATUSES];
 
-    public function __construct(private ConnectionInterface $db, private WikiTags $tags) {}
+    public function __construct(private ConnectionInterface $db) {}
+
+    /** The first rendered collection controls the entry. Run only on publication and index creation. */
+    public static function modeIn(string $xml): ?string
+    {
+        if (!str_contains($xml, '<EXTWIKICOMPONENT')) {
+            return null;
+        }
+        $doc = new \DOMDocument();
+        if (!$doc->loadXML($xml, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING) || $doc->doctype) {
+            return null;
+        }
+        foreach ((new \DOMXPath($doc))->query(Markup::COMPONENTS) as $marker) {
+            if ($marker->value === 'collection') {
+                return self::FAVORITES;
+            }
+            if (str_starts_with($marker->value, 'collection|mode=')) {
+                $mode = substr($marker->value, strlen('collection|mode='));
+                if (in_array($mode, self::TRACKING, true)) {
+                    return $mode;
+                }
+            }
+        }
+
+        return null;
+    }
 
     public function read(User $actor, string $entryId): array
     {
-        WikiPost::browsableDiscussions($actor)->whereKey($entryId)->firstOrFail(['discussions.id']);
+        $entry = WikiPost::browsableDiscussions($actor)->whereKey($entryId)->firstOrFail([
+            'discussions.ext_wiki_collection_mode', 'discussions.ext_wiki_fields->extra->episodes as episodes',
+        ]);
 
-        return self::view($this->record($actor, $entryId)->first(['status', 'favorite']), $this->kind($actor, $entryId));
+        return self::view($this->record($actor, $entryId)->first(['status', 'favorite', 'tracking', 'episode']), $entry->ext_wiki_collection_mode, (int) $entry->episodes);
     }
 
     public function patch(User $actor, string $entryId, array $changes): array
     {
         return $this->db->transaction(function () use ($actor, $entryId, $changes): array {
-            WikiPost::browsableDiscussions($actor)->whereKey($entryId)->sharedLock()->firstOrFail(['discussions.id']);
-            $kind = $this->kind($actor, $entryId);
-            if ($kind === null && isset($changes['status'])) {
+            $entry = WikiPost::browsableDiscussions($actor)->whereKey($entryId)->sharedLock()->firstOrFail([
+                'discussions.ext_wiki_collection_mode', 'discussions.ext_wiki_fields->extra->episodes as episodes',
+            ]);
+            $mode = $entry->ext_wiki_collection_mode;
+            if ($mode === null && ($changes['favorite'] ?? false)) {
+                Input::bad('favorite', 'collection_unavailable');
+            }
+            if (isset($changes['status']) && !in_array($mode, self::TRACKING, true)) {
                 Input::bad('status', 'collection_status_unavailable');
             }
 
+            if (isset($changes['episode']) && ($mode !== 'watch' || $changes['episode'] > (int) $entry->episodes)) {
+                Input::bad('episode');
+            }
+            if (array_key_exists('status', $changes)) {
+                $changes['tracking'] = $changes['status'] === null ? null : $mode;
+            }
             // Only change supplied columns so simultaneous status and favorite writes can both succeed.
             $key = ['user_id' => $actor->id, 'discussion_id' => $entryId];
             $this->db->table('ext_wiki_collections')->upsert([$key + $changes], array_keys($key), array_keys($changes));
             $record = $this->record($actor, $entryId);
-            $state = (clone $record)->lockForUpdate()->first(['status', 'favorite']);
-            if ($state->status === null && !$state->favorite) {
+            $state = (clone $record)->lockForUpdate()->first(['status', 'favorite', 'tracking', 'episode']);
+            if (!self::hasRecord($state)) {
                 $record->delete();
             }
 
-            return self::view($state, $kind);
+            return self::view($state, $mode, (int) $entry->episodes);
         }, 3);
     }
 
@@ -52,8 +91,8 @@ final readonly class Collection
         if ($limits === []) {
             return [];
         }
-        $entries = WikiPost::browsableDiscussions($viewer)->select('discussions.id');
-        $works = null;
+        $entries = WikiPost::browsableDiscussions($viewer)->select('discussions.id')->whereNotNull('discussions.ext_wiki_collection_mode');
+        $works = (clone $entries)->whereColumn('discussions.ext_wiki_collection_mode', 'ext_wiki_collections.tracking');
         $records = $this->db->table('ext_wiki_collections')->where('user_id', $owner);
         $matches = [];
         foreach ($limits as $scope => $limit) {
@@ -63,10 +102,6 @@ final readonly class Collection
                 $visible = $entries;
             } else {
                 $collection->where('status', $scope);
-                if ($works === null) {
-                    $works = clone $entries;
-                    $this->tags->excludeBySlug($works, $viewer, WikiTags::CHARACTER_SLUG);
-                }
                 $visible = $works;
             }
             $matches[$scope] = $collection->whereIn('discussion_id', $visible->toBase())
@@ -81,20 +116,19 @@ final readonly class Collection
         return $this->db->table('ext_wiki_collections')->where(['user_id' => $actor->id, 'discussion_id' => $entryId]);
     }
 
-    private function kind(User $actor, string $entryId): ?string
+    // A mode change can hide progress without deleting the underlying personal record.
+    private static function hasRecord(?object $state): bool
     {
-        $category = $this->tags->forEntries($actor, [$entryId])[$entryId] ?? null;
-
-        return match ($category['slug'] ?? null) {
-            'wiki-game' => 'play',
-            WikiTags::CHARACTER_SLUG => null,
-            default => 'watch',
-        };
+        return isset($state->status) || !empty($state->favorite) || isset($state->episode);
     }
 
-    private static function view(?object $state, ?string $kind): array
+    public static function view(?object $state, ?string $mode, int $episodes): array
     {
-        return ['kind' => $kind, 'status' => $kind === null ? null : ($state->status ?? null),
-            'favorite' => (bool) ($state->favorite ?? false)];
+        $kind = $mode === self::FAVORITES ? null : $mode;
+        return ['enabled' => $mode !== null, 'kind' => $kind,
+            'status' => $kind !== null && $kind === ($state->tracking ?? null) ? $state->status : null,
+            'favorite' => (bool) ($state->favorite ?? false), 'hasRecord' => self::hasRecord($state)]
+            + ($mode === 'watch' && $episodes > 0 ? ['episodes' => $episodes, 'episode' => isset($state->episode) ? (int) $state->episode : null] : [])
+            + (isset($state->status) && ($state->tracking !== $kind || $kind === null) ? ['hasPreviousStatus' => true] : []);
     }
 }

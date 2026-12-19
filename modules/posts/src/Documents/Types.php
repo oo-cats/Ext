@@ -15,8 +15,8 @@ final class Types extends Registry
 
     public function register(string $class, array $definition): void
     {
-        if (!is_subclass_of($class, Document::class)) {
-            throw new LogicException("$class must implement ".Document::class);
+        if (is_subclass_of($class, Document::class) === is_subclass_of($class, TransactionalDocument::class)) {
+            throw new LogicException("$class must implement exactly one of ".Document::class.' and '.TransactionalDocument::class);
         }
         if (($definition['typeKey'] ?? null) === 'discussion') {
             throw new LogicException('The discussion type key is reserved for native discussions');
@@ -24,9 +24,6 @@ final class Types extends Registry
         if (array_key_exists('defaultTemplate', $definition)
             && (!is_string($definition['defaultTemplate']) || mb_strlen($definition['defaultTemplate']) > 63000)) {
             throw new LogicException("$class defaultTemplate must be post source up to 63000 characters");
-        }
-        if (is_subclass_of($class, CompletionProvider::class)) {
-            $definition['markers'] = $class::completionMarkers($definition);
         }
         $definition['provider'] = $class;
         $this->add('documents', $definition);
@@ -37,7 +34,7 @@ final class Types extends Registry
         return $this->find('documents', $key, $version)['definition'] ?? null;
     }
 
-    public function provider(array $type): Document
+    public function provider(array $type): Document|TransactionalDocument
     {
         return $this->container->make($type['provider']);
     }

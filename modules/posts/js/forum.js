@@ -120,15 +120,17 @@
     return app.composer.composingReplyTo(discussion) && Boolean(app.composer.body.attrs.extParentPostId);
   }
 
-  function setReplyTarget(attrs, mention) {
+  async function setReplyTarget(attrs, mention) {
     const composer = app.composer;
     const component = replyEditors.get(composer.fields);
-    if (component?.loading) return;
+    if (component?.loading) return false;
     const current = composer.body.attrs;
     const relocated = current.extParentPostId !== attrs.extParentPostId
       || current.extDraftReplyToPostId !== attrs.extDraftReplyToPostId;
+    if (!relocated && (current.originalContent ?? '') === (mention ?? '')) return true;
+    if (window.ExtDrafts && !await window.ExtDrafts.prepareRetarget(composer)) return false;
+    if (composer.body?.attrs !== current || component?.loading || attrs.user !== app.session.user) return false;
     const original = current.originalContent ?? '';
-    if (!relocated && original === (mention ?? '')) return;
     const content = composer.fields.content();
     Object.assign(current, attrs);
     // Leave a manually edited reference in place when retargeting the composer.
@@ -142,10 +144,12 @@
     }
     if (relocated) {
       current.extDraftId = current.extDraftReplyNumber = undefined;
+      window.ExtWriting.reset(composer);
       window.ExtDrafts?.retargetReply(composer);
     }
     m.redraw.sync();
     component?.$().find('.TextEditor-editor').get(0)?.focus({ preventScroll: true });
+    return true;
   }
 
   function openReply(discussion, post, parentId) {
@@ -158,8 +162,7 @@
     };
     const mention = replyMention(post);
     if (composer.composingReplyTo(discussion)) {
-      setReplyTarget(attrs, mention);
-      return composer.show();
+      return setReplyTarget(attrs, mention).then(changed => changed && composer.show());
     }
     return composer.load(() => registry.asyncModuleImport(replyComposer), {
       ...attrs, originalContent: mention,
@@ -178,9 +181,20 @@
     override(core('forum/utils/DiscussionControls'), 'replyAction', function (original, goToLast, forceRefresh) {
       // The discussion buttons request a top-level reply. The mentions quote action can keep the current target.
       if (goToLast && !forceRefresh && app.session.user && this.canReply() && isNestedReply(this)) {
-        setReplyTarget({ user: app.session.user, extParentPostId: undefined, extDraftReplyToPostId: null });
+        return setReplyTarget({ user: app.session.user, extParentPostId: undefined, extDraftReplyToPostId: null })
+          .then(changed => changed && original(goToLast, forceRefresh));
       }
-      return original(goToLast, forceRefresh);
+      const opening = original(goToLast, forceRefresh);
+      if (goToLast) return opening;
+      // Native replyAction also resolves after a cancelled load. Mentions
+      // treats a resolution as permission to insert a quote into that editor.
+      return opening.then(async composer => {
+        if (!composer?.composingReplyTo(this)) return Promise.reject();
+        const fields = composer.fields;
+        await composer.editorReady();
+        if (fields !== composer.fields || !composer.composingReplyTo(this)) return Promise.reject();
+        return composer;
+      });
     });
   }
 
@@ -417,6 +431,37 @@
   app.initializers.add('local-ext-posts', () => {
     const { extend, override } = core('common/extend');
     installReplyComposer(extend, override);
+    whenLoaded('forum/components/Composer', Composer => {
+      extend(Composer.prototype, 'oncreate', function () {
+        const viewport = window.visualViewport;
+        if (!viewport) return;
+        const element = this.element;
+        const phone = window.matchMedia('(max-width: 767px)');
+        const update = () => {
+          if (this.extHeightFrame || !phone.matches) return;
+          this.extHeightFrame = requestAnimationFrame(() => {
+            this.extHeightFrame = null;
+            // Let CSS follow ordinary resizes. Only override it for an on-screen keyboard.
+            if (viewport.scale === 1 && viewport.height < window.innerHeight - 1) {
+              element.style.setProperty('--ext-editor-height', viewport.height + 'px');
+              element.style.setProperty('--ext-editor-top', viewport.offsetTop + 'px');
+            } else {
+              element.style.removeProperty('--ext-editor-height');
+              element.style.removeProperty('--ext-editor-top');
+            }
+          });
+        };
+        this.extViewport = new AbortController();
+        const { signal } = this.extViewport;
+        viewport.addEventListener('resize', update, { signal });
+        viewport.addEventListener('scroll', update, { signal });
+        update();
+      });
+      extend(Composer.prototype, 'onremove', function () {
+        this.extViewport?.abort();
+        cancelAnimationFrame(this.extHeightFrame);
+      });
+    });
     whenLoaded('forum/states/PostStreamState', PostStreamState => {
       override(PostStreamState.prototype, 'goToNumber', function (original, number, noAnimation) {
         const replies = publishedByStream.get(this);

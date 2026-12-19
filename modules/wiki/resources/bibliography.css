@@ -1,0 +1,58 @@
+.ExtBibEditor .Modal-body {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ExtBibEditor-tools,
+.ExtBibEditor-actions,
+.ExtBibEditor-row {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+.ExtBibEditor-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  margin-top: .75rem;
+}
+.ExtBibEditor-tools .FormControl, .ExtBibEditor-row select { min-width: 0; flex: 1; }
+.ExtBibEditor-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: .875rem;
+}
+.ExtBibEditor-form label { min-width: 0; display: grid; gap: .375rem; margin: 0; }
+.ExtBibEditor-form input { min-width: 0; }
+.ExtBibEditor-form > .ExtBibEditor-wide,
+.ExtBibEditor-form > div,
+.ExtBibEditor-form > small { grid-column-start: 1; grid-column-end: -1; }
+.ExtBibEditor small { color: var(--muted-color); display: block; }
+.ExtBibEditor-results { padding: 0; list-style: none; margin: 0; }
+.ExtBibEditor-row { padding-block: .8rem; border-top: 1px solid var(--control-bg); }
+.ExtBibEditor-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ExtBibEditor-row .Button--link { padding-inline: .375rem; }
+.ExtBibEditor summary { color: var(--link-color); cursor: pointer; }
+.ExtBibEditor-row details button { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+@media (max-width: 540px) {
+  .ExtBibEditor-row { flex-wrap: wrap; }
+  .ExtBibEditor-row > div { flex-basis: 100%; }
+  .ExtBibEditor-form { grid-template-columns: minmax(0, 1fr); }
+  .ExtBibEditor-row .Button--link { padding-inline: .75rem; }
+}
+
+.ExtCite, .ExtCite-fields, .ExtCite-list, .ExtCite-changes {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ExtCite { font-size: .87em; vertical-align: .15em; }
+.ExtCite a, .ExtCite-list a { text-decoration: none; }
+.ExtCite a:hover, .ExtCite-list a:hover { text-decoration: underline; }
+.ExtCite-list { border-top: 1px solid var(--control-bg); margin-top: 1.5em; padding-top: 1em; font-size: .94em; }
+.ExtCite-list ol { margin: .65em 0 0; padding-inline-start: 2.25em; }
+.ExtCite-list li { padding: .25em; }
+.ExtCite-list li::marker { content: "[" counter(list-item) "] "; color: var(--muted-color); }
+.ExtCite-list li:focus, .ExtCite a:focus { background: var(--control-bg); outline: 2px solid var(--primary-color); }
+.ExtCite-uses a { display: inline-block; margin-inline-start: .8em; font-size: .9em; }
+.ExtCite-fields { margin-block: .4em .9em; color: var(--muted-color); font-size: .89em; }
+.ExtCite-changes summary { cursor: pointer; padding-block: .6em; }
+.ExtCite-missing, .ExtCite-changes del { color: var(--error-color); }

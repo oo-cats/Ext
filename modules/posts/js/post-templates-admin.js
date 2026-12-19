@@ -29,10 +29,9 @@
   const keyOf = ids => ids.join(',');
   const tagsPath = ids => path + '?tagIds=' + encodeURIComponent(keyOf(ids));
   const normalize = source => source.replace(/\r\n?/g, '\n');
-  const usesMedia = source => /(?:attachment:|\[\[music:track:)[a-f0-9]{32}/.test(source);
 
-  async function openEditor(state, tagIds, draft = false) {
-    if (state.editing || state.opening || state.loading || !tagIds.length) return;
+  async function openEditor(state, tagIds, trigger, draft = false) {
+    if (state.editing || state.opening || state.loading) return;
     const request = ++state.editorRequest;
     const current = () => request === state.editorRequest;
     state.opening = true;
@@ -43,7 +42,7 @@
       const type = key === normal.typeKey ? normal : docs.findType(state.catalogue.types, key, Number(version));
       const openSettings = templateSettings.get(type?.typeKey);
       const settings = openSettings ? await openSettings(data, current) : null;
-      if (current()) state.editing = { type, record: data, draft, settings };
+      if (current()) state.editing = { type, record: data, draft, settings, trigger };
     } catch (error) {
       if (current() && !error?.alert) notifyError('无法打开模板，请重试。');
     } finally {
@@ -99,11 +98,11 @@
       const status = issues[item.issue];
       return m('li.ExtPostAdmin-entry', { key: keyOf(item.tagIds) }, m('.ExtPostAdmin-row', [
         m('.ExtPostAdmin-name.ExtPostTemplate-tags', [
-          labels, status ? m('small.ExtPostTemplate-status', status) : null,
+          item.tagIds.length ? labels : '普通讨论默认', status ? m('small.ExtPostTemplate-status', status) : null,
           !status && item.hasBountyLimits ? m('small.ExtPostTemplate-status', '已设悬赏上限') : null,
         ]),
         m('button.Button.ExtPostAdmin-action[type=button]', {
-          disabled, 'aria-label': action + ' · ' + names.join('、'), onclick: () => openEditor(state, item.tagIds),
+          disabled, 'aria-label': action + ' · ' + names.join('、'), onclick: event => openEditor(state, item.tagIds, event.currentTarget),
         }, action),
       ]));
     });
@@ -117,10 +116,11 @@
           }, labels)
           : m('button.Button.ExtPostAdmin-action.ExtPostTemplate-pick[type=button]', {
             disabled, onclick: () => chooseGroup(state), oncreate: ({ dom }) => dom.focus(),
-          }, [m('i.fas.fa-plus[aria-hidden=true]'), '选择标签'])),
+          }, [m('i.fas.fa-plus[aria-hidden=true]'), '选择标签（留空为普通讨论默认）'])),
         m('.ExtPostAdmin-actions.ExtPostTemplate-actions', [
           m('button.Button.ExtPostAdmin-action[type=button]', {
-            disabled: disabled || !draft.tagIds.length, onclick: () => openEditor(state, draft.tagIds, true),
+            disabled: disabled || state.templates.some(item => keyOf(item.tagIds) === keyOf(draft.tagIds)),
+            onclick: event => openEditor(state, draft.tagIds, event.currentTarget, true),
           }, '编辑模板'),
           m('button.Button.ExtPostAdmin-action[type=button]', {
             disabled, title: '取消新增', 'aria-label': '取消新增模板', onclick: () => { state.draft = null; },
@@ -133,137 +133,124 @@
     return m('ul.ExtPostAdmin-list.ExtPostTemplate-list[role=list]', rows);
   }
 
-  const PreviewBody = {
-    oncreate(vnode) { this.onupdate(vnode); },
-    onupdate({ dom, attrs: { html, composer, wikiPreview } }) {
-      if (html === this.lastHtml && wikiPreview === this.lastWikiPreview) return;
-      this.lastHtml = html;
-      this.lastWikiPreview = wikiPreview;
-      document.dispatchEvent(new CustomEvent('ext:render-post-markup', {
-        detail: { root: dom, anchor: 'template-preview', preview: true, composer, wikiPreview, isWiki: !!wikiPreview },
-      }));
-    },
-    view({ attrs }) { return m('.Post-body', m.trust(attrs.html)); },
-  };
+  class TemplateOptions extends core('components/Modal') {
+    className() { return 'ExtPostTemplate-options'; }
+    title() { return '模板设置'; }
+    content() {
+      const { settings } = this.attrs;
+      return m('.Modal-body', [
+        settings.view(false),
+        button('完成', () => { if (settings.read()) this.hide(); }, false, true),
+      ]);
+    }
+  }
 
   const Editor = {
-    oninit({ state, attrs: { type, record } }) {
-      const Stream = core('utils/Stream');
-      state.initial = normalize(record.source ?? '');
-      state.hasMedia = usesMedia(state.initial);
-      state.composer = { fields: { content: Stream(state.initial) }, extTemplateType: type, extTemplateTagIds: record.tagIds };
-      state.previewRequest = 0;
-    },
-    onremove({ state }) {
-      clearTimeout(state.previewTimer);
-      state.previewRequest++;
-      state.composer.extTemplateDisposed = true;
-      state.composer.editor?.destroy();
-    },
-    view({ state, attrs: { type, record, settings, onclose, onsaved } }) {
-      const { composer } = state;
+    oninit({ state, attrs: { type, record, settings, onclose, onsaved } }) {
       const { tagIds, selection: expectedSelection, revision: expectedRevision } = record;
-      const updatePreview = async () => {
-        const request = ++state.previewRequest;
-        const source = composer.fields.content();
-        try {
-          const { data } = await api(path + '/preview', 'POST', { tagIds, expectedSelection, source }, {
-            messages, showError: () => request === state.previewRequest,
-          });
-          if (request === state.previewRequest) {
-            state.preview = {
-              html: data.html,
-              wikiPreview: type.editorKey === 'wiki' ? { content: source, title: 'Wiki 条目预览', tagIds } : null,
-            };
-          }
-        } catch (error) {
-          if (request === state.previewRequest) {
-            state.preview = { failed: true };
-            if (!error?.alert) notifyError('无法预览模板，请重试。');
-          }
-        } finally {
-          m.redraw();
-        }
-      };
+      const initial = normalize(record.source ?? '');
+      const options = settings && (() => app.modal.show(TemplateOptions, { settings }));
       const save = async source => {
-        if (state.saving) return;
+        if (state.saving || state.disposed) return;
         const body = { tagIds, expectedSelection, expectedRevision, source };
+        if (source !== null && state.fromRevision) {
+          body.fromRevision = String(state.fromRevision);
+          body.expectedHead = String(record.historyHead);
+        }
         if (settings && source !== null) {
           const values = settings.read();
-          if (!values) return;
+          if (!values) return options();
           Object.assign(body, values);
         }
         state.saving = true;
-        composer.extTemplateSaving = true;
         try {
           const { data } = await api(path, 'PUT', body, { messages });
-          onsaved(data);
+          if (!state.disposed) onsaved(data);
         } catch (error) {
           if (!error?.alert) notifyError('保存模板失败，请重试。');
         } finally {
           state.saving = false;
-          composer.extTemplateSaving = false;
           m.redraw();
         }
       };
-      const discard = () => (composer.fields.content() === state.initial && !settings?.changed())
-        || window.confirm('放弃本次模板编辑？');
-      const remove = record.source === null ? null : button('删除模板', () => {
-        if (window.confirm('删除这份新帖模板？')) save(null);
-      }, !!state.saving);
-
-      return m('.ExtPostTemplate-editor', { role: 'group', 'aria-label': '模板编辑器' }, [
-        m('p.ExtPostTemplate-context', [
-          docs.tagView(tagIds).labels,
-          m('span', type?.label ?? issues[record.issue] ?? '类型不可用'),
-          type && record.example ? m('button.Button.ExtPostAdmin-action[type=button]', {
-            disabled: !!state.saving || composer.fields.content() !== '',
-            onclick: () => {
-              if (composer.fields.content() === '') composer.editor?.insertBetween(0, 0, normalize(record.example));
-            },
-          }, '填入示例') : null,
-        ]),
-        settings?.view(!!state.saving),
-        type ? m(core('components/TextEditor'), {
-          composer, value: state.initial, disabled: !!state.saving, submitLabel: '保存模板',
-          placeholder: settings ? '新帖初始正文（可留空）' : '输入新帖的初始正文',
-          submitIcon: 'fas fa-save',
-          onTextEditorBuilt: () => composer.editor.el?.setAttribute('aria-label', '模板正文'),
-          onchange(source) {
-            const wasEmpty = composer.fields.content() === '';
-            const hadMedia = state.hasMedia;
-            state.hasMedia = usesMedia(source);
-            composer.fields.content(source);
-            if (hadMedia !== state.hasMedia || record.example && wasEmpty !== (source === '')) m.redraw();
-            if (state.preview) {
-              state.previewRequest++;
-              clearTimeout(state.previewTimer);
-              state.previewTimer = setTimeout(updatePreview, 300);
-            }
-          },
-          onsubmit: save,
-          previewLabel: '预览模板',
-          preview() {
-            state.previewRequest++;
-            clearTimeout(state.previewTimer);
-            if (state.preview) state.preview = null;
-            else {
-              state.preview = {};
-              updatePreview();
-            }
-          },
-        }) : [
-          m('p.ExtPostTemplate-status', messages[record.issue] ?? '重新载入帖子类型设置后可继续编辑。'),
-          m('textarea.FormControl.TextEditor-editor[readonly]', { value: state.initial, 'aria-label': '模板正文' }),
-        ],
-        state.preview && !state.preview.failed ? m('div.ExtPostTemplate-preview', { 'aria-label': '正文预览' }, [
-          state.preview.html === undefined ? m('p[role=status]', '正在预览…')
-            : state.preview.html ? m(PreviewBody, { html: state.preview.html }) : m('p[role=status]', '没有可预览的正文。'),
-        ]) : null,
-        state.hasMedia ? m('p.ExtPostTemplate-status', window.ExtAttachmentEditor.templateNotice) : null,
+      const changed = () => !!settings?.changed();
+      const history = record.historyHead && (() => window.ExtCommunity.openTextHistory({
+        path: path + '/history', params: { tagIds: keyOf(tagIds) }, current: () => !state.disposed,
+        dirty: () => (state.composer && state.composer.fields.content() !== initial) || changed(),
+        original: () => ({ content: initial, tagIds: [] }),
+        snapshot: detail => detail.snapshot.source === null ? null : { content: detail.snapshot.source, tagIds: [] },
+        warning: detail => settings?.describe?.(detail.snapshot.bountyLimits),
+        apply: detail => {
+          if (!state.composer || String(detail.headId) !== String(record.historyHead)) {
+            notifyError('模板已更新或类型不可用，请保留当前编辑并重新打开。');
+            return false;
+          }
+          if (settings?.restore && !settings.restore(detail.snapshot.bountyLimits)) return false;
+          state.frame?.contentWindow?.ExtWikiBangumiSample?.clear(state.composer);
+          state.fromRevision = detail.id;
+          const { editor, fields } = state.composer;
+          editor.insertBetween(0, fields.content().length, normalize(detail.snapshot.source), false);
+          return true;
+        },
+      }));
+      // Keep template data and callbacks on this frame only. Nothing is passed in the URL.
+      state.session = {
+        actor: app.session.user.id(), type, tagIds, initial, example: record.example && normalize(record.example),
+        options, history, changed, save, canDelete: record.source !== null,
+        ready(composer) {
+          if (state.disposed) return;
+          clearTimeout(state.timeout);
+          state.composer = composer;
+          m.redraw();
+        },
+        close() {
+          if (state.disposed || state.saving) return;
+          onclose();
+          m.redraw();
+        },
+        failed() {
+          if (state.disposed) return;
+          notifyError('无法打开论坛编辑器，请刷新后重试。');
+          state.session.close();
+        },
+      };
+    },
+    onremove({ state, attrs: { trigger } }) {
+      state.disposed = true;
+      clearTimeout(state.timeout);
+      if (state.frame) delete state.frame.extTemplate;
+      if (state.composer) state.composer.extTemplateDisposed = true;
+      requestAnimationFrame(() => {
+        const fallback = document.querySelector('.ExtPostTemplate-settings .ExtPostAdmin-heading button');
+        (trigger.isConnected ? trigger : fallback)?.focus({ preventScroll: true });
+      });
+    },
+    view({ state, attrs: { type, record } }) {
+      const session = state.session;
+      if (!type) return m('.ExtPostTemplate-readonly', { oncreate: ({ dom }) => dom.scrollIntoView({ block: 'nearest' }) }, [
+        m('p.ExtPostTemplate-status', messages[record.issue] ?? '重新载入帖子类型设置后可继续编辑。'),
+        m('textarea.FormControl[readonly]', { value: session.initial, 'aria-label': '模板正文' }),
         m('.ExtCommunity-actions', [
-          remove,
-          button('关闭编辑', () => { if (discard()) onclose(); }, !!state.saving),
+          session.history && button('历史版本', session.history, !!state.saving),
+          session.canDelete && button('删除模板', () => {
+            if (window.confirm('删除这份新帖模板？')) session.save(null);
+          }, !!state.saving),
+          button('关闭', session.close, !!state.saving),
+        ]),
+      ]);
+      return m('.ExtPostTemplate-editor[role=dialog][aria-modal=true][aria-label=编辑模板]', [
+        m('iframe[title=编辑模板]', {
+          style: { visibility: state.composer ? 'visible' : 'hidden' },
+          oncreate({ dom }) {
+            state.frame = dom;
+            dom.extTemplate = session;
+            state.timeout = setTimeout(session.failed, 20000);
+            dom.src = app.forum.attribute('baseUrl') + '/post-templates/editor';
+          },
+          onerror: session.failed,
+        }),
+        !state.composer && m('.ExtPostTemplate-loading', [
+          m('span[role=status]', '正在打开编辑器…'), button('取消', session.close),
         ]),
       ]);
     },
@@ -275,6 +262,10 @@
       load(state);
     },
     oncreate({ state }) {
+      docs.templateList = state.templateList = {
+        items: () => state.templates ?? [],
+        open: (tagIds, trigger) => openEditor(state, tagIds, trigger),
+      };
       state.refresh = ({ detail }) => {
         state.catalogue = detail;
         load(state, detail);
@@ -282,6 +273,7 @@
       document.addEventListener('ext:document-rules-saved', state.refresh);
     },
     onremove({ state }) {
+      if (docs.templateList === state.templateList) delete docs.templateList;
       state.listRequest++;
       state.editorRequest++;
       document.removeEventListener('ext:document-rules-saved', state.refresh);

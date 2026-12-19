@@ -1,0 +1,30 @@
+.ExtGrants {
+  display: grid;
+  gap: .75rem;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.ExtGrants .Button { white-space: normal; }
+.ExtGrants small, .ExtGrants legend { display: block; color: var(--muted-color); }
+.ExtGrants-member, .ExtGrants-check, .ExtGrants-actions {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+}
+.ExtGrants-member { justify-content: space-between; }
+.ExtGrants-actions { flex-wrap: wrap; }
+.ExtGrants-actions .Button--danger { margin-inline-start: auto; }
+.ExtGrants-check { margin: 0; cursor: pointer; min-height: 2.25rem; }
+.ExtGrants-check input { margin: 0; flex: none; }
+.ExtGrants-chapters {
+  min-width: 0;
+  border: 1px solid var(--control-bg);
+  border-radius: var(--border-radius, 5px);
+  padding: .45rem .9rem;
+  max-height: 32vh;
+  overflow: auto;
+}
+.ExtGrants-chapters legend { width: auto; padding: 0 .35rem; font-size: .95em; margin: 0; }
+@media (max-width: 767px) {
+  .ExtGrants .Button, .ExtGrants-check { min-height: 42px; }
+}

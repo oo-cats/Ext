@@ -6,151 +6,69 @@ namespace Local\Ext\Lua\Business;
 
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
-use Local\Ext\Lua\Context;
 use Local\Ext\Lua\Failure;
+use Local\Ext\Lua\Library;
+use Local\Ext\Lua\V2\Invocation;
 
 final readonly class Eligibility
 {
-    public function __construct(private ConnectionInterface $db, private Facts $facts) {}
+    public function __construct(private ConnectionInterface $db) {}
 
-    public function status(Context $context, string $key): array
-    {
-        $subject = $this->facts->subject($context);
-        if ($subject === null) {
-            return ['state' => 'unknown', 'reason' => 'subject_unavailable'];
-        }
-
-        return $this->forSubject((string) $subject->id, $key, $context->asOf);
-    }
-
-    /** For a native policy or a service that has already resolved and authorized the subject. */
-    public function forSubject(string $userId, string $key, string $asOf): array
-    {
-        if (Facts::id($userId) === null || !self::validKey($key)) {
-            throw new Failure('invalid_eligibility_target');
-        }
-        $now = Facts::sqlTime($asOf);
-        $grant = $this->db->table('ext_lua_eligibility')->where(['user_id' => $userId, 'eligibility_key' => $key])
-            ->where('granted_at', '<=', $now)
-            ->where(static fn ($query) => $query->whereNull('expires_at')->orWhere('expires_at', '>', $now))
-            ->orderByRaw('expires_at IS NULL DESC')->orderByDesc('expires_at')->first(['expires_at']);
-
-        if ($grant === null) {
-            return ['state' => 'unmet', 'reason' => 'no_current_eligibility'];
-        }
-
-        return ['state' => 'met', 'expires_at' => self::presentTime($grant->expires_at)];
-    }
-
-    public function plan(Context $context, array $items): array
+    /** Preview and execution use the same checks. Only execution locks the subject and its current grant. */
+    public function change(Invocation $context, string $action, array $args, bool $preview = false, ?int $approvedRevision = null): array
     {
         $context->actor->assertAdmin();
-        if (!array_is_list($items) || $items === [] || count($items) > 50) {
-            throw new Failure('invalid_eligibility_batch_size');
+        $id = $args['user_id'];
+        $key = Library::key($args['key']);
+        if (Facts::id($id) === null || !$context->permitsUser($id)) {
+            throw new Failure('scope_denied', 403);
         }
-        $normalized = [];
-        $subjects = [];
-        foreach ($items as $item) {
-            $id = $item['user_id'] ?? '';
-            $key = $item['key'] ?? '';
-            $change = $item['action'] ?? '';
-            if (!is_string($id) || !is_string($key) || Facts::id($id) === null || !self::validKey($key)
-                || !in_array($change, ['grant', 'revoke'], true)) {
-                throw new Failure('invalid_eligibility_item');
-            }
-            $this->checkScope($context, $id);
-            $expiresAt = isset($item['expires_at']) ? Facts::sqlTime($item['expires_at']) : null;
-            if ($expiresAt !== null && ($change !== 'grant' || $expiresAt <= Facts::sqlTime($context->asOf))) {
-                throw new Failure('invalid_eligibility_expiry');
-            }
-            $actionKey = $id.':'.$key;
-            if (isset($normalized[$actionKey])) {
-                throw new Failure('duplicate_eligibility_target');
-            }
-            $normalized[$actionKey] = [
-                'user_id' => $id,
-                'key' => $key,
-                'action' => $change,
-                'expires_at' => self::presentTime($expiresAt),
-            ];
-            $subjects[$id] = (int) $id;
+        $context->restrict('eligibility_keys', $key);
+        $grant = $action === 'grant';
+        $expires = isset($args['expires_at']) ? Facts::sqlTime($args['expires_at']) : null;
+        if ($expires !== null && (!$grant || $expires <= $context->run->as_of)) {
+            throw new Failure('invalid_eligibility_expiry');
         }
-        if (User::query()->whereVisibleTo($context->actor)->whereIntegerInRaw('id', array_values($subjects))->count() !== count($subjects)) {
+        $expected = $args['expected_revision'] ?? null;
+        if ($expected !== null && !preg_match('/\A(0|[1-9][0-9]{0,9})\z/', $expected)) {
+            throw new Failure('invalid_revision');
+        }
+
+        $subject = User::query()->whereVisibleTo($context->actor)->whereKey($id);
+        $identity = ['user_id' => $id, 'eligibility_key' => $key, 'source' => $context->run->source];
+        $records = $this->db->table('ext_lua_eligibility')->where($identity);
+        if (!$preview) {
+            if ($this->db->transactionLevel() === 0) {
+                throw new \LogicException('Eligibility changes must run in the command transaction.');
+            }
+            $subject->lockForUpdate();
+            $records->lockForUpdate();
+        }
+        if (!$subject->first(['id'])) {
             throw new Failure('eligibility_user_not_found', 404);
         }
-
-        $previous = $this->db->table('ext_lua_eligibility')->where('source', $context->source)
-            ->where(static function ($query) use ($normalized): void {
-                foreach ($normalized as $item) {
-                    $query->orWhere(['user_id' => $item['user_id'], 'eligibility_key' => $item['key']]);
-                }
-            })->get()->keyBy(static fn ($row) => $row->user_id.':'.$row->eligibility_key);
-
-        $result = [];
-        foreach ($normalized as $key => $item) {
-            $stored = $previous->get($key);
-            $result[] = ['key' => $key, 'data' => [
-                ...$item,
-                'revision' => (int) ($stored->revision ?? 0),
-                'previously_granted' => $stored?->granted_at !== null,
-                'previous_expiry' => self::presentTime($stored?->expires_at),
-            ]];
-        }
-
-        return $result;
-    }
-
-    public function apply(Context $context, array $item): array
-    {
-        $context->actor->assertAdmin();
-        $this->checkScope($context, $item['user_id']);
-        if ($this->db->table('users')->where('id', $item['user_id'])->lockForUpdate()->first(['id']) === null) {
-            return ['state' => 'stale', 'reason' => 'eligibility_user_not_found'];
-        }
-        $key = ['user_id' => $item['user_id'], 'eligibility_key' => $item['key'], 'source' => $context->source];
-        $records = $this->db->table('ext_lua_eligibility');
-        $row = (clone $records)->where($key)->lockForUpdate()->first();
+        $row = $records->first(['revision', 'granted_at', 'expires_at']);
         $revision = (int) ($row->revision ?? 0);
-        if ($revision !== $item['revision']) {
-            return ['state' => 'stale', 'reason' => 'eligibility_source_changed', 'revision' => $revision];
+        if ($approvedRevision !== null && $approvedRevision !== $revision) {
+            throw new Failure('plan_conflict', 409);
         }
-        $now = gmdate('Y-m-d H:i:s');
-        $grant = $item['action'] === 'grant';
-        $expiresAt = $item['expires_at'] === null ? null : Facts::sqlTime($item['expires_at']);
-        if ($expiresAt !== null && $expiresAt <= $now) {
-            return ['state' => 'stale', 'reason' => 'eligibility_expired'];
+        if ($expected !== null && (int) $expected !== $revision) {
+            return ['state' => 'conflict', 'reason' => 'eligibility_source_changed', 'revision' => $revision];
         }
-        if (($grant && $row?->granted_at !== null && $row?->expires_at === $expiresAt) || (!$grant && $row?->granted_at === null)) {
-            return ['state' => 'unchanged', 'revision' => $revision];
+        if ($expires !== null && $expires <= Library::time()) {
+            return ['state' => 'conflict', 'reason' => 'eligibility_expired', 'revision' => $revision];
         }
-        $values = [
-            'revision' => $revision + 1,
-            'granted_at' => $grant ? $now : null,
-            'expires_at' => $expiresAt,
-        ];
-        if ($row === null) {
-            $records->insert([...$key, ...$values]);
-        } else {
-            $records->where($key)->update($values);
+        $unchanged = $grant === ($row?->granted_at !== null) && (!$grant || $row?->expires_at === $expires);
+
+        if (!$preview && !$unchanged) {
+            $values = ['revision' => $revision + 1, 'granted_at' => $grant ? Library::time() : null, 'expires_at' => $expires];
+            if ($row === null) {
+                $this->db->table('ext_lua_eligibility')->insert($identity + $values);
+            } else {
+                $records->update($values);
+            }
         }
 
-        return ['state' => 'applied', 'revision' => $revision + 1];
-    }
-
-    private function checkScope(Context $context, string $userId): void
-    {
-        if ($context->phase === 'event' && $userId !== $context->subjectId) {
-            throw new Failure('eligibility_event_target_mismatch', 403);
-        }
-    }
-
-    private static function validKey(string $key): bool
-    {
-        return (bool) preg_match('/\A[a-z][a-z0-9._-]{0,79}\z/', $key);
-    }
-
-    private static function presentTime(?string $time): ?string
-    {
-        return $time === null ? null : substr($time, 0, 10).'T'.substr($time, 11, 8).'Z';
+        return ['state' => $unchanged ? 'unchanged' : 'applied', 'revision' => $revision];
     }
 }

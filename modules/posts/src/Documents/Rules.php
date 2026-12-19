@@ -34,16 +34,27 @@ final readonly class Rules
     }
 
     /** Find the maximal matching tag sets. A strict superset is more specific. */
-    public static function matchingRules(array $rules, array $tags, array $rootTypes = []): array
+    public static function matchingRules(array $rules, array $tags, array $rootTypes = [], array $retainedTagIds = []): array
     {
         $selected = array_fill_keys($tags, true);
-        $candidates = [];
+        $rootKeys = array_fill_keys($rootTypes, true);
+        $retained = array_fill_keys($retainedTagIds, true);
+        $candidates = $roots = [];
         foreach ($rules as $rule) {
-            if ($rule['enabled'] && isset($selected[$rule['tagIds'][0]]) && !array_diff_key(array_fill_keys($rule['tagIds'], true), $selected)) {
+            $ids = $rule['tagIds'];
+            if (!isset($selected[$ids[0]]) || array_diff_key(array_fill_keys($ids, true), $selected)) {
+                continue;
+            }
+            if (isset($rootKeys[$rule['typeKey']])) {
+                // A paused root keeps its identity for existing entries, but never matches a new post.
+                if (!$rule['enabled'] && !isset($retained[$ids[0]])) {
+                    throw new ApiError('document_creation_paused', 422, '/data/relationships/tags');
+                }
+                $roots[] = $rule;
+            } elseif ($rule['enabled']) {
                 $candidates[] = $rule;
             }
         }
-        $roots = array_values(array_filter($candidates, static fn (array $rule) => in_array($rule['typeKey'], $rootTypes, true)));
         if ($roots !== []) {
             return $roots;
         }
@@ -61,27 +72,26 @@ final readonly class Rules
         return $maximal;
     }
 
-    public function resolve(array $tagIds, ?array $configured = null): ?array
+    private function rootTypes(): array
     {
-        return $this->resolveWithRules($tagIds, $configured)['type'];
+        return array_column(array_filter($this->types->definitions('documents', true),
+            static fn (array $type) => $type['rootTag'] ?? false), 'typeKey');
     }
 
-    public function resolveWithRules(array $tagIds, ?array $configured = null): array
+    /** Retained roots are for existing targets and template management, never from user input. */
+    public function resolve(array $tagIds, ?array $configured = null, array $retainedTagIds = []): ?array
     {
         if ($tagIds === [] || !$this->tagsEnabled()) {
-            return ['type' => null, 'rules' => []];
+            return null;
         }
-        $roots = array_column(array_filter($this->types->definitions('documents', true),
-            static fn (array $type) => $type['rootTag'] ?? false), 'typeKey');
-        $rules = self::matchingRules($configured ?? $this->snapshot()['rules'], $tagIds, $roots);
+        $rules = self::matchingRules($configured ?? $this->snapshot()['rules'], $tagIds, $this->rootTypes(), $retainedTagIds);
         $keys = array_values(array_unique(array_column($rules, 'typeKey')));
         if (count($keys) > 1) {
             throw new ApiError('conflicting_type_tags', 422, '/data/relationships/tags', ['typeKeys' => $keys]);
         }
-        $type = $keys === [] ? null : ($this->types->type($keys[0])
-            ?? throw new ApiError('document_type_unavailable', 422, '/data/relationships/tags'));
 
-        return ['type' => $type, 'rules' => $rules];
+        return $keys === [] ? null : ($this->types->type($keys[0])
+            ?? throw new ApiError('document_type_unavailable', 422, '/data/relationships/tags'));
     }
 
     public function directory(User $actor, bool $manage = false): array
@@ -101,12 +111,15 @@ final readonly class Rules
             }
         }
         if (!$manage) {
-            $config['rules'] = array_values(array_filter($config['rules'], static fn (array $rule) =>
-                $rule['enabled'] && !array_diff_key(array_fill_keys($rule['tagIds'], true), $tags)));
-            foreach ($config['rules'] as &$rule) {
-                unset($rule['settings']);
+            $roots = array_fill_keys($this->rootTypes(), true);
+            $visible = [];
+            foreach ($config['rules'] as $rule) {
+                if (($rule['enabled'] || isset($roots[$rule['typeKey']]))
+                    && !array_diff_key(array_fill_keys($rule['tagIds'], true), $tags)) {
+                    $visible[] = array_intersect_key($rule, ['tagIds' => true, 'typeKey' => true, 'enabled' => true]);
+                }
             }
-            unset($rule);
+            $config['rules'] = $visible;
         }
 
         return [...$config, 'types' => $this->types->catalogue(), 'tags' => array_values($tags)];
@@ -114,11 +127,11 @@ final readonly class Rules
 
     public function save(int $expected, array $rules): void
     {
-        $seen = $tags = $roots = $providers = [];
+        $seen = $tags = $roots = [];
         foreach ($rules as $index => &$rule) {
             $path = 'rules/'.$index;
             $rule = Input::object($rule, $path);
-            Input::fields($rule, ['tagIds', 'typeKey', 'enabled', 'settings'], ['tagIds', 'typeKey', 'enabled']);
+            Input::fields($rule, ['tagIds', 'typeKey', 'enabled'], ['tagIds', 'typeKey', 'enabled']);
             $ids = self::tagIds($rule['tagIds'], "$path/tagIds", 16);
             if ($ids === []) {
                 Input::bad("$path/tagIds");
@@ -136,21 +149,12 @@ final readonly class Rules
                 Input::bad("$path/typeKey", 'document_type_unavailable');
             }
             if ($type['rootTag'] ?? false) {
-                if (count($ids) !== 1 || isset($roots[$key])) {
+                if (count($ids) !== 1) {
                     Input::bad("$path/tagIds", 'document_root_tag_required');
                 }
-                $roots[$key] = $ids[0];
+                $roots[] = $ids[0];
             }
-            $settings = [];
-            if (array_key_exists('settings', $rule)) {
-                if ($type === null || !is_subclass_of($type['provider'], RuleSettings::class)) {
-                    Input::bad("$path/settings", 'document_rule_settings_unavailable');
-                }
-                $provider = $providers[$key] ??= $this->types->provider($type);
-                $settings['settings'] = $provider->normalizeRuleSettings(
-                    Input::object($rule['settings'], "$path/settings"), "$path/settings");
-            }
-            $rule = ['tagIds' => $ids, 'typeKey' => $key, 'enabled' => $enabled] + $settings;
+            $rule = ['tagIds' => $ids, 'typeKey' => $key, 'enabled' => $enabled];
         }
         unset($rule);
         if ($tags !== [] && (!$this->tagsEnabled() || Tag::query()->whereIn('id', array_keys($tags))->count() !== count($tags))) {

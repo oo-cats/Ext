@@ -14,8 +14,16 @@ use Local\Ext\Tasks\TaskReward;
 
 final class Tasks implements ExtenderInterface
 {
+    private bool $builtins = false;
     private array $conditions = [];
     private array $rewards = [];
+
+    public function builtins(): self
+    {
+        $this->builtins = true;
+
+        return $this;
+    }
 
     public function condition(string $class): self
     {
@@ -33,10 +41,11 @@ final class Tasks implements ExtenderInterface
 
     public function extend(Container $container, ?Extension $extension = null): void
     {
+        $builtins = $this->builtins;
         $conditions = $this->conditions;
         $rewards = $this->rewards;
-        Registry::configure($container, static function (Registry $registry, Container $container) use ($conditions, $rewards): void {
-            foreach (DomainCondition::LABELS as $key => $label) {
+        Registry::configure($container, static function (Registry $registry, Container $container) use ($builtins, $conditions, $rewards): void {
+            foreach ($builtins ? DomainCondition::LABELS : [] as $key => $label) {
                 $condition = new DomainCondition($key, $container);
                 $registry->add('conditions', $condition->definition(), $condition);
             }

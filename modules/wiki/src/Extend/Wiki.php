@@ -9,12 +9,14 @@ use Flarum\Extension\Extension;
 use Illuminate\Contracts\Container\Container;
 use Local\Ext\Posts\Extend\Documents;
 use Local\Ext\Wiki\Registry;
+use Local\Ext\Wiki\Export\PdfTemplates;
 use Local\Ext\Wiki\WikiDocument;
 
 final class Wiki implements ExtenderInterface
 {
     private array $types = [];
     private array $components = [];
+    private array $pdfTemplates = [];
 
     public function entryType(array $definition): self
     {
@@ -30,8 +32,18 @@ final class Wiki implements ExtenderInterface
         return $this;
     }
 
+    public function pdfTemplate(string $key, string $label, string $typstFile, string $description = '', array $fields = [], int $version = 1): self
+    {
+        $this->pdfTemplates[] = [$key, $label, $typstFile, $description, $fields, $version];
+        return $this;
+    }
+
     public function extend(Container $container, ?Extension $extension = null): void
     {
+        $templates = $this->pdfTemplates;
+        PdfTemplates::configure($container, static function (PdfTemplates $registry) use ($templates): void {
+            foreach ($templates as $template) $registry->register(...$template);
+        });
         $types = $this->types;
         $components = $this->components;
         $documents = new Documents();

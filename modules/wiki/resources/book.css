@@ -1,0 +1,236 @@
+.ExtBook {
+  max-width: 1100px;
+  margin: 26px auto 60px;
+  color: var(--text-color);
+  overflow-wrap: anywhere;
+  --book-line: color-mix(in srgb, var(--muted-color) 23%, transparent);
+}
+.ExtBook fieldset { margin: 0; border: 0; padding: 0; min-width: 0; }
+.ExtBook h1 { font-size: 23px; line-height: 1.4; margin: 0; flex: 1; }
+.ExtBook h2 { margin: 0; font-size: 17px; line-height: 1.5; flex: 1; }
+.ExtBook small, .ExtBook-tip { color: var(--muted-color); font-size: 13px; }
+.ExtBook-head, .ExtBook-row, .ExtBook-actions, .ExtBook-options, .ExtBook-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ExtBook-head, .ExtBook-actions, .ExtBook-options { flex-wrap: wrap; }
+.ExtBook .Button { margin: 0; }
+.ExtBook .Button--icon { flex-shrink: 0; }
+.ExtBook-head { margin-bottom: 16px; gap: 16px; }
+.ExtBook-title.FormControl { min-width: 0; flex: 1 1 220px; font-size: 17px; height: 42px; font-weight: 600; }
+.ExtBook-columns { margin-top: 16px; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(260px, 1fr); gap: 26px; align-items: start; }
+.ExtBook-columns > * { min-width: 0; }
+.ExtBook-columns > :only-child { grid-column: span 2; }
+.ExtBook-picker { padding: 16px; border: 1px solid var(--book-line); border-radius: 10px; position: sticky; top: 74px; }
+.ExtBook-picker input { margin: 10px 0; }
+.ExtBook-picker .ExtBook-row { flex-wrap: wrap; gap: 2px; }
+.ExtBook-result { max-height: 48vh; overflow-y: auto; }
+.ExtBook-resultItem { border-top: 1px solid var(--book-line); display: flex; align-items: center; gap: 6px; padding: 5px 0; }
+.ExtBook-resultItem a { flex: 1; color: var(--text-color); }
+.ExtBook-empty { margin-top: 14px; padding: 40px 14px; border: 1px dashed var(--book-line); border-radius: 8px; text-align: center; color: var(--muted-color); }
+.ExtBook-layout { border-bottom: 1px solid var(--book-line); padding-bottom: 12px; }
+.ExtBook-layout summary { color: var(--link-color); cursor: pointer; padding: 6px 0; }
+.ExtBook .ExtBook-options { padding: 8px; gap: 8px 12px; font-size: 13px; }
+.ExtBook .ExtBook-options label { margin-bottom: 0; font-weight: 400; }
+.ExtBook .ExtBook-options .FormControl { width: auto; max-width: 100%; }
+.ExtBook-check input { margin: 0; }
+.ExtBook .ExtBook-layout .ExtBook-options { align-items: end; gap: 12px; padding: 8px 0; }
+.ExtBook .ExtBook-layout select.FormControl { display: block; width: 100%; margin-top: 5px; }
+.ExtBook-layout .ExtBook-check { min-height: 36px; }
+.ExtStableManager .Form-group { margin-bottom: 14px; }
+.ExtBook-chapter { border: 1px solid var(--book-line); border-radius: 9px; margin: 12px 0 0 calc(16px * var(--level)); padding: 4px; }
+.ExtBook-chapter.is-selected { border-color: var(--primary-color); }
+.ExtBook-group { font-weight: 600; }
+.ExtBook-group small { flex-shrink: 0; }
+.ExtBook-tip { display: block; margin: 6px 10px 10px; }
+.ExtBook-entry { padding: 3px 0; border-top: 1px solid var(--book-line); scroll-margin-top: 100px; }
+.ExtBook-entry[draggable=true] { cursor: grab; }
+.ExtBook-entry:focus { outline: 2px solid var(--primary-color); }
+.ExtBook .ExtBook-inline { background: transparent; flex: 1; padding: 6px; min-width: 0; color: var(--text-color); }
+.ExtBook .ExtBook-inline::placeholder { color: var(--text-color); opacity: 1; }
+.ExtBook .ExtBook-inline:not(:focus), .ExtBook .ExtBook-inline::placeholder { text-overflow: ellipsis; }
+.ExtBook-originalTitle { overflow-wrap: anywhere; font-weight: 600; }
+.ExtBook .ExtBook-inline:hover, .ExtBook .ExtBook-inline:focus { background: var(--control-bg); }
+.ExtBook .ExtBook-inline:focus::placeholder { opacity: .65; }
+.ExtBook-proof .ExtBook-columns { grid-template-columns: minmax(200px,1fr) minmax(0,2fr); }
+.ExtBook-proof aside { max-height: 65vh; overflow: auto; }
+.ExtBook-proof h2 { margin: 16px 0; }
+.ExtBook-proof h2:focus { outline: none; }
+.ExtBook-proof .ExtBook-actions { margin: 12px 0; }
+.ExtBook-sample img { max-width: 100%; height: auto; }
+.ExtBook-sample { overflow: auto; }
+.ExtBook-warning { color: var(--text-color); border-left: 3px solid #df9e43; padding-left: 12px; }
+@media (max-width: 767px) {
+  .ExtBook { margin-top: 16px; }
+  .ExtBook-columns, .ExtBook-proof .ExtBook-columns { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .ExtBook-picker { position: static; padding: 12px; }
+  .ExtBook-chapter { margin-left: calc(7px * var(--level)); }
+  .ExtBook-head { gap: 10px; }
+  .ExtBook-head .ExtBook-actions { width: 100%; }
+  .ExtBook-actions > .Button { flex: 1; }
+  .ExtBook .Button--icon { width: 36px; min-height: 38px; }
+  .ExtBook-row { gap: 3px; }
+  .ExtBook .ExtBook-options { gap: 4px; }
+  .ExtBook .ExtBook-layout .ExtBook-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .ExtBook .ExtBook-layout label { min-width: 0; }
+  .ExtBook .ExtBook-layout select.FormControl { padding-inline: 8px; }
+  .ExtBook-columns > :only-child { grid-column: 1; }
+  .ExtBook .ExtBook-layout label:first-child { grid-column: span 2; }
+  .ExtBook .ExtBook-layout .ExtBook-check { min-height: 28px; }
+  .ExtBook .ExtBook-layout .ExtBook-options::before,
+  .ExtBook .ExtBook-layout .ExtBook-options::after { display: none; }
+  .ExtBook .ExtBook-chapterOptions { justify-content: flex-start; gap: 4px; padding: 4px; }
+  .ExtBook-chapterOptions .Button--link:not(.Button--icon) { padding: 6px; }
+  .ExtBook .ExtBook-chapterOptions .Button--icon { width: 32px; }
+  .ExtBook .ExtBook-chapterOptions .ExtBook-check { gap: 4px; }
+  .ExtBook .ExtBook-chapterOptions .Button--icon:last-child { margin-left: auto; }
+}
+
+.ExtBook-proof aside > div { margin-bottom: 12px; }
+.ExtBook-proof aside button { display: block; width: 100%; text-align: left; white-space: normal; }
+.ExtBook-proof aside button[aria-current=page] { background: var(--control-bg); font-weight: bold; }
+.ExtBook-sample h3 { scroll-margin-top: 80px; }
+
+.ExtDesk-editor { container-type: inline-size; }
+.ExtDesk-editor .ExtBook-actions .Button, .ExtDesk-publication .Button { white-space: normal; }
+.ExtDesk-editor .ExtBook-head h1 { flex: 1 1 12rem; }
+.ExtDesk-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--book-line);
+  gap: 4px;
+  margin-bottom: 1.3rem;
+}
+.ExtDesk-tabs > button.Button {
+  font-size: 1em;
+  min-height: 40px;
+  border-radius: 0;
+  color: var(--muted-color);
+  background: transparent;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  font-weight: 500;
+}
+.ExtDesk-tabs > button.Button:is([aria-current=page],.is-current) {
+  color: var(--link-color);
+  border-bottom-color: var(--primary-color);
+  font-weight: 650;
+}
+.ExtDesk-lead { margin-top: 12px; }
+.ExtDesk-lead summary { cursor: pointer; color: var(--link-color); }
+.ExtDesk-lead textarea { margin-block: 8px; }
+.ExtDesk-editor .ExtBook-picker .ExtDesk-tabs { gap: 0; margin: 5px 0 8px; }
+.ExtDesk-editor .ExtBook-picker .ExtDesk-tabs .Button { padding-inline: .65em; }
+.ExtDesk-editor .ExtBook-picker > .ExtBook-row:first-child h2 {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ExtDesk-wide { flex-basis: 100%; display: block; min-width: 0; }
+.ExtDesk-editor .ExtDesk-wide .FormControl { width: 100%; margin-top: 6px; }
+.ExtDesk-editor .ExtBook-chapter .ExtBook-options { justify-content: start; flex-wrap: wrap; }
+.ExtDesk-editor .ExtBook-chapterOptions .ExtBook-options { display: flex; padding: 4px 0; }
+.ExtDesk-editor .ExtBook-options .Button { white-space: normal; }
+.ExtDesk-editor .ExtBook-options > details summary { cursor: pointer; }
+.ExtDesk-editor .ExtBook-resultItem a { min-width: 0; }
+.ExtDesk-editor .ExtBook-resultItem small { flex-shrink: 0; }
+.ExtDesk-editor .ExtBook-sample :is(table,pre) { max-width: 100%; display: block; overflow-x: auto; }
+.ExtDesk-editor .ExtBook-picker .ExtBook-resultItem > .Button { flex-shrink: 0; }
+.ExtDesk-editor .ExtBook-options > label > select { display: block; margin-top: 4px; }
+@media (max-width: 767px) {
+  .ExtDesk-editor .ExtBook-head .ExtBook-actions > .Button { flex: 1 1 auto; }
+  .ExtDesk-editor .ExtBook-row .Button--link { padding-inline: 7px; }
+  .ExtDesk-tabs .Button { flex: 1; padding-inline: 6px; min-height: 44px; }
+  .ExtDesk-editor .ExtBook-group .Button--icon { width: 30px; }
+  .ExtDesk-editor .ExtBook-chapter .Button { height: auto; min-height: 38px; }
+  .ExtDesk-editor .ExtBook-chapter .ExtBook-check { min-height: 34px; }
+  .ExtDesk-editor .ExtBook-actions .FormControl { width: 100%; }
+  .ExtDesk-editor .ExtBook-columns > :only-child { grid-column: 1; }
+}
+
+/* Keep the working controls reachable while the directory and the picker scroll. */
+.ExtDesk-editor {
+  --book-top: var(--header-height);
+  --book-offset: calc(var(--book-top) + var(--book-bar, 62px));
+}
+.ExtDesk-editor > .ExtBook-head {
+  position: sticky;
+  top: var(--book-top);
+  z-index: 3;
+  background: var(--body-bg);
+  border-bottom: 1px solid var(--book-line);
+  margin-bottom: 0;
+  padding-block: 8px;
+}
+.ExtDesk-editor .ExtBook-head h1 {
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.ExtDesk-editor > .ExtDesk-tabs { margin-bottom: 12px; }
+.ExtBook-switch { display: none; }
+.ExtBook-removal { padding: 20px; }
+.ExtBook-dot {
+  display: inline-block;
+  width: .45em;
+  height: .45em;
+  border-radius: 50%;
+  background: var(--primary-color);
+  vertical-align: middle;
+  margin-inline-start: .35em;
+}
+.ExtDesk-editor .ExtBook-fold {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: .4em;
+  padding-inline: 6px;
+}
+.ExtBook-picker > .ExtBook-row > select.FormControl { flex: 1; min-width: 0; }
+.ExtBook-work .ExtBook-result { max-height: none; overflow: visible; }
+.ExtDesk-editor :is(.ExtBook-entry, h2, .FormControl, summary) { scroll-margin-top: calc(var(--book-offset) + 12px); }
+@media (min-width: 768px) {
+  .ExtDesk-editor .ExtBook-picker {
+    top: calc(var(--book-offset) + 10px);
+    max-height: calc(100dvh - var(--book-offset) - 25px);
+    overflow: auto;
+  }
+}
+@media (max-width: 767px) {
+  /* Flarum gives both html and body a scroll container on phones. Keep the viewport as the only one. */
+  body:has(main.ExtDesk-editor):not(.modal-open, .drawerOpen) { overflow: clip visible; }
+  .ExtDesk-editor { --book-top: var(--header-height-phone); }
+  .ExtDesk-editor > .ExtBook-head { gap: 6px 10px; }
+  .ExtDesk-editor .ExtBook-head h1 { flex: 1 1 0; font-size: 17px; }
+  .ExtDesk-editor .ExtBook-head .ExtBook-actions { gap: 5px; }
+  .ExtDesk-editor .ExtBook-head .ExtBook-actions > .Button {
+    min-height: 40px;
+    font-size: 13px;
+    padding-inline: 6px;
+    white-space: nowrap;
+  }
+  .ExtDesk-editor .ExtBook-head .ExtBook-actions > .Button--icon { flex: none; width: 32px; }
+  .ExtBook-switch {
+    display: grid;
+    grid-template-columns: 1fr 2fr;
+    background: var(--body-bg);
+    position: sticky;
+    top: var(--book-offset);
+    z-index: 2;
+    gap: 4px;
+    padding-block: 5px;
+  }
+  .ExtBook-switch > .Button {
+    min-width: 0;
+    min-height: 40px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    background: transparent;
+  }
+  .ExtBook-switch > .Button[aria-pressed=true] { background: var(--control-bg); color: var(--link-color); font-weight: 650; }
+  .ExtBook-work:not(.is-picking) > .ExtBook-picker, .ExtBook-work.is-picking > .ExtBook-outline { display: none; }
+  .ExtBook-work { margin-top: 8px; }
+  .ExtBook-work :is(.ExtBook-entry, .FormControl) { scroll-margin-top: calc(var(--book-offset) + 56px); }
+}

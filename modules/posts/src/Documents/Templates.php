@@ -11,21 +11,22 @@ use Flarum\Tags\Tag;
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
 use Local\Ext\Bounties\BountyDocument;
-use Local\Ext\Bounties\Policy;
+use Local\Ext\Bounties\TemplateLimits;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
 
 final readonly class Templates
 {
     public function __construct(private ConnectionInterface $db, private Rules $rules, private Types $types,
-        private Formatter $formatter, private TemplateMedia $media) {}
+        private Formatter $formatter, private TemplateMedia $media, private TemplateHistory $history,
+        private \Local\Ext\Common\EditorHistory $versions) {}
 
     public function effective(User $actor, array $tagIds): array
     {
         if ($tagIds === []) {
             $actor->assertCan('startDiscussion');
 
-            return ['selection' => 'discussion', 'source' => ''];
+            return ['selection' => 'discussion', 'source' => $this->db->table('ext_post_templates')->where('tag_ids', '')->value('source') ?? ''];
         }
         if (!$this->rules->tagsEnabled()) {
             Input::bad('tagIds', 'document_tags_unavailable');
@@ -42,12 +43,19 @@ final readonly class Templates
         $selection = self::selection($this->rules->resolve($tagIds, $rules));
         $matches = $this->matchingSource($tagIds, $rules, $selection);
 
-        return ['selection' => $selection, 'source' => $matches[0]->source ?? ''];
+        $source = $matches[0]->source ?? '';
+        $result = compact('selection', 'source');
+        if (str_starts_with($selection, 'wiki@') || str_starts_with($selection, 'article@')) {
+            $result['templateDigest'] = $source === '' ? null
+                : hash('sha256', $selection."\0".str_replace(["\r\n", "\r"], "\n", $source));
+        }
+
+        return $result;
     }
 
     public function mediaFor(array $tagIds, string $selection, bool $lock = false): array
     {
-        if ($tagIds === [] || !$this->rules->tagsEnabled()) {
+        if ($tagIds !== [] && !$this->rules->tagsEnabled()) {
             return [];
         }
         $rules = $this->rules->snapshot()['rules'];
@@ -56,18 +64,12 @@ final readonly class Templates
         return $this->media->forRevisions(array_column($matches, 'revision'), $lock);
     }
 
-    public function bountyLimits(array $tagIds, array $rules, array $type): array
+    /** Keep empty groups: an explicitly uncapped, more specific template shadows its parent. */
+    public function matchingLimits(array $tagIds, array $rules, array $type): iterable
     {
-        $limits = [];
         foreach ($this->matching($tagIds, $rules, self::selection($type), ['bounty_limits']) as $row) {
-            foreach (Input::decode($row->bounty_limits) as $entry) {
-                $id = $entry['id'];
-                $amount = (int) $entry['max'];
-                $limits[$id] = isset($limits[$id]) ? min($limits[$id], $amount) : $amount;
-            }
+            yield Input::decode($row->bounty_limits);
         }
-
-        return $limits;
     }
 
     private function matchingSource(array $tagIds, array $rules, string $selection, bool $lock = false): array
@@ -89,6 +91,7 @@ final readonly class Templates
         }
         $candidates = [];
         foreach ($query->pluck('tag_ids') as $key) {
+            if ($key === '') continue;
             $ids = explode(',', $key);
             if (!self::contains($selected, $ids)) {
                 continue;
@@ -99,6 +102,7 @@ final readonly class Templates
             }
         }
         $keys = array_column(Rules::matchingRules($candidates, $tagIds), 'key');
+        if ($keys === [] && $selection === 'discussion') $keys = [''];
         if ($keys === []) {
             return [];
         }
@@ -116,7 +120,7 @@ final readonly class Templates
         $groups = [];
         $allTags = [];
         foreach ($rows as $row) {
-            $ids = explode(',', $row->tag_ids);
+            $ids = $row->tag_ids === '' ? [] : explode(',', $row->tag_ids);
             $groups[] = [$ids, (bool) $row->has_bounty_limits];
             $allTags += array_fill_keys($ids, true);
         }
@@ -124,7 +128,7 @@ final readonly class Templates
         $rules = $this->rules->snapshot()['rules'];
         $items = [];
         foreach ($groups as [$ids, $hasBountyLimits]) {
-            [$type, $issue] = self::contains($known, $ids) ? $this->resolve($ids, $rules) : [null, 'unknown_document_tag'];
+            [$type, $issue] = self::contains($known, $ids) ? $this->resolve($ids, $rules, managing: true) : [null, 'unknown_document_tag'];
             $items[] = self::describe($ids, $type, $issue)
                 + (($type['typeKey'] ?? null) === BountyDocument::TYPE ? ['hasBountyLimits' => $hasBountyLimits] : []);
         }
@@ -137,18 +141,18 @@ final readonly class Templates
         $row = $this->db->table('ext_post_templates')->where('tag_ids', implode(',', $tagIds))
             ->first(['source', 'revision', 'bounty_limits']);
         [$type, $issue] = self::contains($this->knownTags($tagIds), $tagIds)
-            ? $this->resolve($tagIds, $this->rules->snapshot()['rules']) : [null, 'unknown_document_tag'];
+            ? $this->resolve($tagIds, $this->rules->snapshot()['rules'], managing: true) : [null, 'unknown_document_tag'];
         if ($row === null && $issue !== null) {
             Input::bad('tagIds', $issue);
         }
 
         return self::describe($tagIds, $type, $issue) + [
-            'source' => $row?->source, 'revision' => $row?->revision, 'example' => $type['defaultTemplate'] ?? null,
+            'source' => $row?->source, 'revision' => $row?->revision, 'historyHead' => $this->history->head($tagIds), 'example' => $type['defaultTemplate'] ?? null,
         ] + self::describeBountyLimits($type, $row?->bounty_limits);
     }
 
     public function save(User $actor, array $tagIds, ?string $expectedSelection, ?string $expectedRevision, ?string $source,
-        ?array $bountyLimits = null): array
+        ?array $bountyLimits = null, ?int $fromRevision = null, ?int $expectedHead = null): array
     {
         $items = [];
         if ($source !== null) {
@@ -157,18 +161,28 @@ final readonly class Templates
             $items = TemplateMedia::read($xml, $cover);
         }
 
-        return $this->db->transaction(function () use ($actor, $tagIds, $expectedSelection, $expectedRevision, $source, $items, $bountyLimits): array {
+        return $this->db->transaction(function () use ($actor, $tagIds, $expectedSelection, $expectedRevision, $source, $items, $bountyLimits, $fromRevision, $expectedHead): array {
             $rules = $this->rules->snapshot(true)['rules'];
             $key = implode(',', $tagIds);
             $query = $this->db->table('ext_post_templates')->where('tag_ids', $key);
-            $row = (clone $query)->first(['revision', 'bounty_limits']);
+            $row = (clone $query)->lockForUpdate()->first(['source', 'revision', 'bounty_limits']);
+            $head = $this->history->head($tagIds);
+            if ($fromRevision !== null && ($expectedHead === null || $expectedHead !== $head)) {
+                throw new ApiError('post_template_changed');
+            }
+            $shared = $fromRevision === null ? [] : $this->versions->read($actor, TemplateHistory::KIND,
+                TemplateHistory::subject($tagIds), $fromRevision)['snapshot']['media'];
             if ($expectedRevision !== $row?->revision) {
                 throw new ApiError('post_template_changed', meta: ['currentRevision' => $row?->revision]);
+            }
+            if ($row !== null && $head === null) {
+                $this->history->record($tagIds, $row->source, $row->bounty_limits, $row->revision, null);
             }
             if ($source === null) {
                 if ($bountyLimits !== null) {
                     Input::bad('bountyLimits');
                 }
+                if ($row !== null) $this->history->record($tagIds, null, null, null, (int) $actor->id);
                 $query->delete();
                 $this->media->replace($actor, $row?->revision, null, []);
 
@@ -181,7 +195,7 @@ final readonly class Templates
                 if (($type['typeKey'] ?? null) !== BountyDocument::TYPE) {
                     Input::bad('bountyLimits', 'bounty_limits_unavailable');
                 }
-                $limits = Input::json(Policy::normalizeLimits($this->db, $bountyLimits));
+                $limits = Input::json(TemplateLimits::normalize($this->db, $bountyLimits));
             }
             $revision = bin2hex(random_bytes(16));
             $values = ['source' => $source, 'revision' => $revision];
@@ -191,7 +205,8 @@ final readonly class Templates
             } else {
                 $query->update($stored);
             }
-            $this->media->replace($actor, $row?->revision, $revision, $items);
+            $this->media->replace($actor, $row?->revision, $revision, $items, $shared);
+            $this->history->record($tagIds, $source, $limits, $revision, (int) $actor->id);
 
             return self::describe($tagIds, $type, null) + $values + self::describeBountyLimits($type, $limits);
         });
@@ -216,7 +231,8 @@ final readonly class Templates
         if (!self::contains($this->knownTags($tagIds), $tagIds)) {
             Input::bad('tagIds', 'unknown_document_tag');
         }
-        $type = $this->rules->resolve($tagIds, $rules);
+        // Administrators can maintain the original template while creation is paused.
+        $type = $this->rules->resolve($tagIds, $rules, retainedTagIds: $tagIds);
         $selection = self::selection($type);
         if ($selection !== $expected) {
             throw new ApiError('post_template_type_changed', meta: ['selection' => $selection]);
@@ -226,10 +242,10 @@ final readonly class Templates
     }
 
     /** @return array{?array, ?string} */
-    private function resolve(array $tagIds, array $rules): array
+    private function resolve(array $tagIds, array $rules, bool $managing = false): array
     {
         try {
-            return [$this->rules->resolve($tagIds, $rules), null];
+            return [$this->rules->resolve($tagIds, $rules, $managing ? $tagIds : []), null];
         } catch (ApiError $error) {
             return [null, $error->reason];
         }

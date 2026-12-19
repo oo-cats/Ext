@@ -126,7 +126,7 @@ final readonly class BundleProduct implements RefundableProductType
                     $item['styleVersionId'] = $right['styleVersionId'];
                 }
                 $plan[] = $item + ['key' => $right['key'], 'variant' => $right['variant'], 'typeVersion' => $product['typeVersion']];
-                if (!$owned && $states[$id]['temporary']) {
+                if (!$owned && $states[$id]['until'] !== null) {
                     $item['upgradeToPermanent'] = true;
                 }
                 $items[] = $item;
@@ -147,7 +147,7 @@ final readonly class BundleProduct implements RefundableProductType
     {
         $grants = $items = [];
         foreach ($context->snapshot['deliveryPlan'] as $index => $planned) {
-            $item = $context->snapshot['fulfillment']['items'][$index];
+            $item = $context->snapshot['fulfillment']['items'][$index] + ['typeVersion' => $planned['typeVersion']];
             unset($item['upgradeToPermanent']);
             if ($planned['state'] === 'will_grant') {
                 $grants[] = $planned;
@@ -162,13 +162,24 @@ final readonly class BundleProduct implements RefundableProductType
             'delivery' => ['label' => $context->snapshot['product']['name'], 'items' => $items]];
     }
 
-    public function revoke(DeliveryContext $context, array $receipt): void
+    private function grantedItems(DeliveryContext $context, array $receipt): array
     {
         if (($receipt['entitlementRef'] ?? null) !== $context->orderId) {
-            throw new ApiError('refund_unavailable');
+            return [];
         }
         $grants = array_filter($receipt['delivery']['items'], static fn (array $item): bool => $item['state'] === 'granted');
-        $this->entitlements->revokeBundle($context, array_column($grants, 'itemNo'));
+
+        return array_column($grants, 'itemNo');
+    }
+
+    public function refundBlocker(DeliveryContext $context, array $receipt): ?string
+    {
+        return $this->entitlements->bundleBlocker($context, $this->grantedItems($context, $receipt));
+    }
+
+    public function revoke(DeliveryContext $context, array $receipt): void
+    {
+        $this->entitlements->revokeBundle($context, $this->grantedItems($context, $receipt));
     }
 
     private function load(User $buyer, array $ids, bool $lock): array
@@ -182,7 +193,7 @@ final readonly class BundleProduct implements RefundableProductType
         $entries = $this->resolve($buyer, $rows->mapWithKeys(static fn (object $row): array => [$row->id => Catalog::view($row)])->all(), $rules, $lock);
         $rights = array_column($entries, 'right', 'id');
 
-        return [$entries, $this->entitlements->bundleStates($buyer, $rights, $lock)];
+        return [$entries, $this->entitlements->rightStates($buyer, $rights, $lock)];
     }
 
     private function resolve(User $buyer, array $products, array $rules, bool $lock): array

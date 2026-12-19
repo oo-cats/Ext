@@ -11,7 +11,7 @@ use Local\Ext\Shop\DeliveryContext;
 use Local\Ext\Shop\RefundableProductType;
 use Local\Ext\Wallet\Ledger;
 
-final readonly class InvitationProduct implements RefundableProductType
+final readonly class InvitationProduct implements RefundableProductType, \Local\Ext\Shop\InventoryProduct
 {
     public const TYPE = 'invitation.code';
 
@@ -46,6 +46,16 @@ final readonly class InvitationProduct implements RefundableProductType
         return $config;
     }
 
+    public function inventoryMany(User $buyer, array $lines): array
+    {
+        $summaries = $this->invitations->orderSummaries($buyer->id, array_column($lines, 'orderId'));
+        $states = [];
+        foreach ($lines as $key => $line) {
+            if (isset($summaries[$line['orderId']])) $states[$key] = ['invitation' => $summaries[$line['orderId']]];
+        }
+        return $states;
+    }
+
     public function inspectMany(User $buyer, array $selections): array
     {
         $currencyIds = array_unique(array_column(array_column($selections, 'config'), 'currencyId'));
@@ -71,6 +81,11 @@ final readonly class InvitationProduct implements RefundableProductType
     public function deliver(DeliveryContext $context): array
     {
         return $this->invitations->issue($context);
+    }
+
+    public function refundBlocker(DeliveryContext $context, array $receipt): ?string
+    {
+        return $this->invitations->refundBlocker($context, $receipt);
     }
 
     public function revoke(DeliveryContext $context, array $receipt): void

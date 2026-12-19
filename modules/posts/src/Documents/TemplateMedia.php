@@ -30,7 +30,7 @@ final readonly class TemplateMedia implements ReferenceAccess
         ];
     }
 
-    public function replace(User $editor, ?string $previous, ?string $revision, array $items): void
+    public function replace(User $editor, ?string $previous, ?string $revision, array $items, array $shared = []): void
     {
         if ($previous === null && array_filter($items) === []) {
             return;
@@ -45,7 +45,7 @@ final readonly class TemplateMedia implements ReferenceAccess
             try {
                 if ($revision !== null && $ids !== []) {
                     $this->references->replace(self::SCOPE, $revision, $kind, $ids, (int) $editor->id,
-                        shared: $retained[$kind->value] ?? []);
+                        shared: array_merge($retained[$kind->value] ?? [], $shared[$kind->value] ?? []));
                 }
                 if ($previous !== null && isset($retained[$kind->value])) {
                     $this->references->replace(self::SCOPE, $previous, $kind, [], null);
@@ -71,12 +71,14 @@ final readonly class TemplateMedia implements ReferenceAccess
             return false;
         }
         $groups = $this->db->table('ext_post_templates')->whereIn('revision', $revisions)->pluck('tag_ids')->all();
-        if ($groups === [] || !$this->rules->tagsEnabled()) {
+        if ($groups === []) {
             return false;
         }
         if ($actor->hasPermission('local-ext.posts.types.manage')) {
             return true;
         }
+        if (in_array('', $groups, true) && $actor->can('startDiscussion')) return true;
+        if (!$this->rules->tagsEnabled()) return false;
         $groups = array_map(static fn ($group) => explode(',', $group), $groups);
         $tags = Tag::query()->whereVisibleTo($actor)->whereIntegerInRaw('id', array_unique(array_merge(...$groups)))
             ->get()->keyBy('id');

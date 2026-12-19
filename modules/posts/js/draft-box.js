@@ -1,23 +1,20 @@
 (() => {
   'use strict';
 
-  const { request, changed, errorCode, open, DraftOpenError } = window.ExtDrafts;
+  const { request, changed, errorCode, beginSwitch, mutate, open, DraftOpenError } = window.ExtDrafts;
   const { button, createPagedList, notifySuccess, notifyError } = window.ExtCommunity;
   const viewer = () => app.session.user?.id();
-  const labels = { discussion: '新主题', reply: '普通回复', short: '嵌套回复', wiki: 'Wiki 编辑', playlist: '歌单编辑' };
+  const labels = { discussion: '新主题', reply: '普通回复', short: '嵌套回复', wiki: 'Wiki 编辑', playlist: '歌单编辑', edit: '修改楼层' };
   const status = {
     discussion_unavailable: '讨论不可用', target_unavailable: '回复目标不可用',
     reply_unavailable: '此讨论目前无法回复', edit_unavailable: '此楼层目前无法编辑',
   };
-  const match = row => ({ 'If-Match': '"' + row.revision + '"' });
   const path = row => '/' + row.id;
 
   app.initializers.add('local-ext-draft-box', () => {
     const registry = flarum.reg;
-    const { extend } = registry.get('core', 'common/extend');
     const Modal = registry.get('core', 'common/components/Modal');
     const Page = registry.get('core', 'common/components/Page');
-    const LinkButton = registry.get('core', 'common/components/LinkButton');
 
     class DraftRecovery extends Modal {
       className() { return 'ExtDraft-text'; }
@@ -25,11 +22,12 @@
       content() {
         const { record, convert } = this.attrs;
         return m('.Modal-body', [
-          m('p', status[record.target.state]),
+          m('p', status[record.target.state] ?? '暂时无法恢复提案，可以复制以下草稿正文。'),
+          record.draft.content.trim() === '' && m('p', record.draft.content === '' ? '已清空正文' : '仅含空白'),
           m('textarea.FormControl[readonly][rows=9]', {
             'aria-label': '草稿正文', value: record.draft.content, onfocus: event => event.currentTarget.select(),
           }),
-          record.target.canConvert ? m('.ExtDraft-recoveryActions', button('转为普通回复', () => {
+          record.target.canConvert && convert ? m('.ExtDraft-recoveryActions', button('转为普通回复', () => {
             this.hide();
             convert();
           }, false, true)) : null,
@@ -114,18 +112,20 @@
 
       resume(row, convert = false) {
         return this.work(row, async current => {
+          const intent = beginSwitch();
           if (convert) {
-            await request(path(row), { method: 'PATCH', headers: match(row) });
+            await mutate(row, 'PATCH');
             if (!current()) return;
-            this.load();
           }
           const { data } = await request(path(row));
-          if (!current()) return;
+          if (!current() || !intent.current()) return;
           if (data.target.state !== 'ready') {
             app.modal.show(DraftRecovery, { record: data, convert: () => this.resume(data, true) });
             return;
           }
-          await open(data);
+          if (await open(data, intent) === null && current() && intent.current()) {
+            app.modal.show(DraftRecovery, { record: data });
+          }
         });
       }
 
@@ -138,27 +138,30 @@
           const floor = row.target.number ? ' · #' + row.target.number : '';
           return m('li.ExtDraft-row', { key: row.id }, [
             m('.ExtDraft-info', [
-              m('strong', row.summary || '空白草稿'),
+              m('strong', row.summary || '无摘要'),
               m('small', [labels[row.scene], discussion ? ' · ' + discussion + floor : '', ' · ', new Date(row.updatedAt).toLocaleString()]),
               ready ? null : m('span.ExtDraft-targetStatus', status[row.target.state]),
             ]),
             m('.ExtDraft-rowActions', [
               button(ready ? '继续编辑' : '查看草稿正文', () => this.resume(row), disabled, true),
-              button('删除', () => {
-                if (!window.confirm('删除这份草稿？')) return;
-                this.work(row, async current => {
-                  await request(path(row), { method: 'DELETE', headers: match(row) });
-                  if (!current()) return;
-                  list.replace(list.items.filter(draft => draft.id !== row.id));
-                  notifySuccess('草稿已删除。');
-                });
-              }, disabled),
+              m('button.Button.Button--icon.Button--link[type=button]', {
+                disabled, title: '删除草稿', 'aria-label': '删除草稿：' + (row.summary || labels[row.scene]),
+                onclick: () => {
+                  if (!window.confirm('删除这份草稿？')) return;
+                  this.work(row, async current => {
+                    await mutate(row, 'DELETE');
+                    if (!current()) return;
+                    list.replace(list.items.filter(draft => draft.id !== row.id));
+                    notifySuccess('草稿已删除。');
+                  });
+                },
+              }, m('i.icon.fas.fa-trash-alt', { 'aria-hidden': 'true' })),
             ]),
           ]);
         });
 
-        return m('.ExtDraft-box.container', [
-          m('h1', '草稿箱'),
+        return m('.ExtPage.ExtDraft-box.container', [
+          m('header.ExtPage-heading', m('h1', '草稿箱')),
           app.session.user ? [
             list.busy ? m('p[role=status]', '正在读取草稿…') : null,
             list.failure ? m('p[role=alert]', ['读取草稿失败。 ', button('重试', () => this.load(null, true), disabled)]) : null,
@@ -170,10 +173,6 @@
     }
 
     app.routes['ext.drafts'] = { path: '/drafts', component: DraftBox };
-    registry.onLoad('core', 'forum/components/SessionDropdown', module => {
-      extend((module.default ?? module).prototype, 'items', items => items.add('ext-draft-box',
-        m(LinkButton, { icon: 'fas fa-file-alt', href: app.route('ext.drafts') }, '草稿箱'), 54));
-    });
   });
 })();
 

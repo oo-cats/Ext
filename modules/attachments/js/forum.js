@@ -77,7 +77,7 @@
   }
 
   function readFiles({ kind, trash, folderId, q }, cursor) {
-    const filters = new URLSearchParams({ kind, state: trash ? 'trash' : 'active' });
+    const filters = new URLSearchParams({ kind, state: trash ? 'trash' : 'library' });
     if (folderId !== undefined) filters.set('folderId', folderId);
     if (q) filters.set('q', q);
     if (cursor !== null) filters.set('cursor', cursor);
@@ -96,17 +96,17 @@
     }, m('i.icon', { className: icon, 'aria-hidden': 'true' }));
   }
 
-  function searchBox(value, setValue, submit) {
+  function searchBox(value, setValue, submit, clear) {
     return m('form.ExtAttachments-search[role=search]', { onsubmit: event => { event.preventDefault(); submit(); } }, [
       m('input.FormControl[type=search]', { value, oninput: event => setValue(event.target.value), maxlength: 255,
         enterkeyhint: 'search', placeholder: '搜索文件名', 'aria-label': '搜索文件名' }),
       iconButton('fas fa-search', '搜索', undefined, { type: 'submit' }),
+      clear ? iconButton('fas fa-times', '清除搜索', clear) : null,
     ]);
   }
 
   app.initializers.add('local-ext-attachments', () => {
     const reg = flarum.reg;
-    const { extend } = reg.get('core', 'common/extend');
     const Modal = reg.get('core', 'common/components/Modal');
     const Page = reg.get('core', 'common/components/Page');
     const Link = reg.get('core', 'common/components/Link');
@@ -125,6 +125,59 @@
         return m('.Modal-body', [
           m('img', { ...media, alt: nameOf(file) }),
           this.failed ? m('p[role=alert]', '无法预览此文件，可尝试下载。') : null,
+        ]);
+      }
+    }
+
+    class Usage extends Modal {
+      title() { return '引用位置'; }
+      className() { return 'ExtAttachments-usage'; }
+      oninit(vnode) {
+        super.oninit(vnode);
+        const owner = app.session.user?.id();
+        const path = '/attachments/' + this.attrs.file.id + '/references';
+        this.list = createPagedList(cursor => api(path + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '')),
+          () => !this.removed && app.session.user?.id() === owner);
+        this.more();
+      }
+      onremove(vnode) { this.removed = true; super.onremove?.(vnode); }
+      async more() {
+        const res = await (this.list.failure ? this.list.retry() : this.list.load(this.list.nextCursor));
+        if (res?.meta.unavailable) this.unavailable = true;
+        m.redraw();
+      }
+      destination(item) {
+        const { scope, subjectId, number, discussionId } = item;
+        const username = app.session.user?.slug();
+        if (discussionId) {
+          return [scope === 'wiki.image' ? 'Wiki 主图' : '帖子', item.title + ' · #' + number,
+            app.route('discussion.near', { id: discussionId, near: number })];
+        }
+        if (scope === 'music.track') return ['音乐', '曲目资料'];
+        if (scope.startsWith('style-')) {
+          const designId = item.designId ?? subjectId;
+          return ['样式', (scope === 'style-draft' ? '草稿 #' : '发布版本 #') + subjectId,
+            app.route('ext.styles.edit', { designId })];
+        }
+        const draft = scope === 'profile-draft';
+        return ['个人主页', draft ? '编辑草稿' : (scope === 'profile-showcase' ? '已发布展柜' : '已发布主页'),
+          app.route(draft ? 'ext.profile.edit' : 'user', { username })];
+      }
+      content() {
+        const { file, editTrack } = this.attrs;
+        const groups = new Map();
+        for (const item of this.list.items ?? []) {
+          const [group, label, href] = this.destination(item);
+          if (!groups.has(group)) groups.set(group, []);
+          groups.get(group).push(m('li', { key: item.id }, href ? m(Link, { href, onclick: () => this.hide() }, label)
+            : editTrack ? m('button.Button.Button--link[type=button]', { onclick: editTrack }, label) : label));
+        }
+        return m('.Modal-body', { style: { overflowWrap: 'anywhere' } }, [
+          m('strong', nameOf(file)),
+          ...Array.from(groups, ([group, items]) => m('section', [m('h4', group), m('ul', items)])),
+          this.unavailable ? m('p', '还有无法查看的引用。') :
+            this.list.items?.length === 0 ? m('p', '目前没有引用。') : null,
+          ...pageControls(this.list, () => this.more()),
         ]);
       }
     }
@@ -212,14 +265,18 @@
         m('.ExtAttachments-renameInput', [
           m('input.FormControl', {
             'aria-label': '新的名称', value: edit.value, maxlength: 255, required: true, readonly: edit.busy,
+            'aria-invalid': edit.error ? 'true' : undefined,
+            'aria-describedby': edit.error ? 'ext-attachment-rename-error' : undefined,
             oncreate: ({ dom }) => { dom.focus(); dom.select(); },
-            oninput: event => { edit.value = event.target.value; },
+            oninput: event => { edit.value = event.target.value; edit.error = ''; },
             onkeydown: event => { if (event.key === 'Escape' && !event.isComposing) { event.stopPropagation(); cancel(); } },
           }),
           iconButton('fas fa-check', '保存名称', undefined, { type: 'submit', disabled: edit.busy || !edit.value.trim() }),
           iconButton('fas fa-times', '取消改名', cancel, { disabled: edit.busy }),
         ]),
-        edit.error ? m('small.ExtAttachments-renameError[role=alert]', edit.error) : null,
+        edit.error ? m('small.ExtAttachments-renameError#ext-attachment-rename-error[role=alert]', {
+          oncreate: ({ dom }) => dom.closest('form').querySelector('input').focus(),
+        }, edit.error) : null,
       ]);
     }
 
@@ -232,7 +289,7 @@
         return m('li', { key: id }, [
           m('.ExtAttachments-treeRow', [
             !root && children ? m('button.ExtAttachments-treeToggle[type=button]', {
-              'aria-label': (open ? '折叠 ' : '展开 ') + name, 'aria-expanded': open,
+              'aria-label': (open ? '折叠 ' : '展开 ') + name, 'aria-expanded': String(open),
               onclick: () => open ? expanded.delete(id) : expanded.add(id),
             }, m('i.icon', { className: open ? 'fas fa-caret-down' : 'fas fa-caret-right', 'aria-hidden': 'true' }))
               : m('span.ExtAttachments-treeToggle[aria-hidden=true]'),
@@ -284,7 +341,7 @@
       if (!current()) return;
       if (response) {
         if (quotaRevision === state.quotaRevision && response.meta?.quota) state.quota = response.meta.quota;
-        const audio = trash ? [] : response.data.filter(file => file.kind === 'audio');
+        const audio = trash ? [] : response.data.filter(file => file.kind === 'audio' && !file.restricted);
         if (audio.length && app.extMusicTracks) {
           app.extMusicTracks.details(audio.map(file => file.id)).then(tracks => {
             if (!current()) return;
@@ -341,6 +398,14 @@
         selectList(vnode);
       },
 
+      onupdate({ dom, state }) {
+        if (state.focusFile == null) return;
+        const row = document.getElementById('ext-file-' + state.focusFile);
+        const target = row?.querySelector('button.ExtAttachments-name, a.ExtAttachments-name, .Dropdown-toggle');
+        (target ?? dom.querySelector('input[type=search]'))?.focus({ preventScroll: true });
+        state.focusFile = null;
+      },
+
       onremove({ state }) {
         state.removed = true;
       },
@@ -361,7 +426,6 @@
           const actor = state.actor;
           const current = () => !state.removed && app.session.user?.id() === actor;
           state.busy = true;
-          state.actionError = '';
           state.uploaded = null;
           try {
             let result;
@@ -382,7 +446,6 @@
         const edit = (type, entry = null, target = entry?.folderId ?? folderId) => app.modal.show(EditEntry, {
           type, entry, folderId: target, destinations: entry ? destinations(tree, type === 'folder' ? entry.id : null) : null,
           onSaved(destination) {
-            state.actionError = '';
             state.uploaded = null;
             if (type === 'folder') {
               if (!entry || destination !== entry.folderId) {
@@ -411,19 +474,35 @@
           state.rename = { entry, value: nameOf(entry) };
         };
         const finishRename = current => {
-          if (state.rename === current) state.rename = null;
+          if (state.rename !== current) return;
+          state.rename = null;
+          state.focusFile = current.entry.id;
         };
         const saveName = async current => {
           if (current.busy || !current.value.trim()) return;
           current.busy = true;
           current.error = '';
           const { entry } = current;
+          const scope = state.scope;
+          const active = () => !state.removed && state.actor === app.session.user?.id() && state.scope === scope;
           try {
-            await api('/attachments/files/' + entry.id, 'PATCH', { name: current.value });
-            await refreshLists(state, entry.kind);
+            const { data } = await api('/attachments/files/' + entry.id, 'PATCH', { name: current.value });
+            if (!active()) return;
+            // A rename affects search membership, but never the upload-time order.
+            if (state.filters.q) await refreshLists(state, entry.kind);
+            else for (const page of state.lists.values()) {
+              const file = page.find(entry.id);
+              if (file) file.name = data.name;
+            }
+            if (!active() || state.rename !== current) return;
             finishRename(current);
+            notifySuccess('已重命名。');
           } catch (error) {
-            current.error = errorMessage(error, '改名失败，请重试。');
+            if (!active() || state.rename !== current) return;
+            const issue = error?.response?.errors?.[0];
+            const message = errorMessage(error, '改名失败，请重试。');
+            if (issue?.code === 'attachment_name_conflict' || issue?.source?.pointer === '/name') current.error = message;
+            else notifyError(message);
           } finally {
             current.busy = false;
             m.redraw();
@@ -452,11 +531,18 @@
         };
         const openFolderMusic = async (row, playlist) => {
           if (state.openingFolder) return;
+          const actor = state.actor;
+          const current = () => !state.removed && app.session.user?.id() === actor && state.lists.get(state.filters.kind) === list;
           state.openingFolder = true;
-          state.actionError = '';
-          try { state.actionError = await app.extMusicTracks.openFolder(row, playlist) ?? ''; }
-          catch (error) { state.actionError = errorMessage(error, '无法打开歌单编辑器，请重试。'); }
-          finally { state.openingFolder = false; m.redraw(); }
+          try {
+            const message = await app.extMusicTracks.openFolder(row, playlist);
+            if (message && current()) notifyError(message);
+          } catch (error) {
+            if (current()) notifyError(errorMessage(error, '无法打开歌单编辑器，请重试。'));
+          } finally {
+            state.openingFolder = false;
+            m.redraw();
+          }
         };
         const upload = event => {
           const input = event.currentTarget;
@@ -467,7 +553,7 @@
           const type = uploadKinds.get(file.type.toLowerCase()) ?? uploadKinds.get(extension);
           if (!type) {
             state.uploaded = null;
-            state.actionError = '此文件格式不受支持。';
+            notifyError('此文件格式不受支持。');
             return;
           }
           const format = kinds[type];
@@ -485,8 +571,9 @@
           const playlist = library.playlists?.get(row.id);
           const reference = playlist?.visible ? window.ExtMusicReference('playlist', playlist.id, playlist.title) : null;
           return m('li.ExtAttachments-file.ExtAttachments-folder', { key }, [
-            m('i.icon.fas.fa-folder.ExtAttachments-kind', { 'aria-hidden': 'true' }),
-            m('.ExtAttachments-info', folderLink(row.name, row.id, kind, false)),
+            m(Link, { className: 'ExtAttachments-name', href: pageUrl({ kind, folderId: row.id }), draggable: false }, [
+              m('i.icon.fas.fa-folder.ExtAttachments-kind', { 'aria-hidden': 'true' }), m('span', row.name),
+            ]),
             actions(reference, row.name, rowMenu(row.name + ' 的操作', [
               playlist ? m(LinkButton, { icon: 'fas fa-music', href: app.route('discussion', { id: playlist.id }) }, '打开歌单') : null,
               library.playlists && app.extMusicTracks?.openFolder && (!playlist || playlist.visible)
@@ -500,24 +587,35 @@
           const format = kinds[file.kind];
           const path = '/attachments/' + format.path + '/' + file.id;
           const name = nameOf(file);
-          const music = !trash && file.kind === 'audio' && app.extMusicTracks;
+          const music = !trash && !file.restricted && file.kind === 'audio' && app.extMusicTracks;
           const trackInfo = music && file.track
             ? [file.track.title === name ? '' : file.track.title, file.track.artist].filter(Boolean).join(' · ') : '';
-          const reference = trash ? null : file.kind === 'audio'
+          const reference = trash || file.restricted ? null : file.kind === 'audio'
             ? (music ? window.ExtMusicReference('track', file.id, file.track?.title ?? name) : null) : fileReference(file);
-          const label = trash ? m('strong', name) : m('button.ExtAttachments-name[type=button]', {
-            title: '重命名', 'aria-label': '重命名 ' + name, disabled: blocked, onclick: () => rename(file),
-          }, name);
-          rows.push(m('li.ExtAttachments-file', { key: file.id }, [
-            music ? iconButton('fas fa-play', '试听 ' + name, () => music.preview(file))
-              : !trash && file.kind === 'image' ? iconButton(format.icon, '预览 ' + name, () => app.modal.show(Preview, { file }))
-                : m('i.icon.ExtAttachments-kind', { className: format.icon, 'aria-hidden': 'true' }),
+          const available = !trash && !file.restricted;
+          const preview = available && file.kind === 'image';
+          const download = available && file.kind === 'document' && file.url;
+          const caption = [
+            m('i.icon.ExtAttachments-kind', { className: music ? 'fas fa-play' : format.icon, 'aria-hidden': 'true' }),
+            m('span', [name, download && m('small', ' · 下载')]),
+          ];
+          let label;
+          if (music || preview) {
+            const title = (music ? '试听 ' : '预览 ') + name;
+            label = m('button.ExtAttachments-name[type=button]', { title, 'aria-label': title,
+              onclick: () => music ? music.preview(file) : app.modal.show(Preview, { file }) }, caption);
+          } else if (download) {
+            label = m('a.ExtAttachments-name', { href: file.url, download: name }, caption);
+          } else {
+            label = m('span.ExtAttachments-name', caption);
+          }
+          rows.push(m('li.ExtAttachments-file', { key: file.id, id: 'ext-file-' + file.id }, [
             m('.ExtAttachments-info', [
               nameRow(file.id, label),
               trackInfo ? m('small', trackInfo) : null,
               q || trash ? m('small', tree.path(file.folderId)) : null,
               m('small', [sizeOf(file.bytes), file.uploadedAt ? ' · ' + dateOf(file.uploadedAt) : '',
-                file.inUse ? ' · 使用中' : '', file.trashedAt ? ' · 移入时间 ' + dateOf(file.trashedAt) : '']),
+                file.restricted ? ' · 已暂停使用' : '', file.inUse ? ' · 使用中' : '', file.trashedAt ? ' · 移入时间 ' + dateOf(file.trashedAt) : '']),
             ]),
             trash ? button('恢复', () => perform(() => api(path + '/restore', 'POST'), '附件已恢复。', '恢复失败，请重试。',
               () => refreshLists(state, file.kind)), blocked) : actions(reference, name,
@@ -529,7 +627,11 @@
                 }
               }), { disabled: blocked }) : null,
               rowMenu(name + ' 的操作', [
-                m('a[href][download]', { href: file.url, download: name }, [m('i.icon.fas.fa-download', { 'aria-hidden': 'true' }), ' 下载']),
+                menuItem('重命名', 'fas fa-pencil-alt', () => rename(file), blocked || state.rename?.busy),
+                available && file.url && !download ? m('a[href][download]', { href: file.url, download: name }, [m('i.icon.fas.fa-download', { 'aria-hidden': 'true' }), ' 下载']) : null,
+                file.inUse ? menuItem('查看引用', 'fas fa-link', () => app.modal.show(Usage, {
+                  file, editTrack: music && file.track ? () => music.edit(file, () => refreshLists(state, file.kind)) : null,
+                })) : null,
                 menuItem('移动', 'fas fa-folder-open', () => edit('file', file), treeBlocked),
                 menuItem('移入回收站', 'fas fa-trash', () => perform(() => api(path, 'DELETE'),
                   '附件已移入回收站。', '移入回收站失败，请重试。', () => refreshLists(state, file.kind)), blocked || file.inUse),
@@ -567,14 +669,14 @@
                   ...breadcrumb.map((row, index) => m('span', [' / ', folderLink(row.name, row.id, kind,
                     !q && index === breadcrumb.length - 1)])),
                 ]) : null,
-                searchBox(state.search, value => { state.search = value; }, () => m.route.set(pageUrl({ kind, trash, folderId, q: state.search.trim() }))),
-                q ? iconButton('fas fa-times', '清除搜索', () => m.route.set(pageUrl({ kind, trash, folderId }))) : null,
+                searchBox(state.search, value => { state.search = value; },
+                  () => m.route.set(pageUrl({ kind, trash, folderId, q: state.search.trim() })),
+                  q ? () => m.route.set(pageUrl({ kind, trash, folderId })) : null),
                 !trash && !q ? button('上传', () => state.fileInput?.click(), blocked, true) : null,
                 m('input[type=file]', { hidden: true, accept: uploadAccept,
                   oncreate: vnode => { state.fileInput = vnode.dom; }, onchange: upload }),
               ]),
               m('span.sr-only[role=status]', state.busy ? '正在处理…' : ''),
-              state.actionError ? m('p[role=alert]', state.actionError) : null,
               uploadOutsideList ? m('.ExtAttachments-duplicate', [
                 m('span', tree.path(uploaded.folderId) + nameOf(uploaded)),
                 m(Link, { href: pageUrl({ kind: uploaded.kind, folderId: uploaded.folderId }) }, '查看' + kinds[uploaded.kind].label),
@@ -640,10 +742,6 @@
       makeKey() { return this.routeName; }
     }
     app.routes['ext.attachments'] = { path: '/attachments', component: AttachmentsPage, resolverClass: AttachmentsResolver };
-    reg.onLoad('core', 'forum/components/SessionDropdown', module => {
-      extend((module.default ?? module).prototype, 'items', items => items.add('ext-attachments',
-        m(LinkButton, { icon: 'fas fa-paperclip', href: app.route('ext.attachments') }, '我的附件'), 55));
-    });
   });
 })();
 

@@ -140,6 +140,9 @@
 }
 .ExtStyle-panelNav .Button {
   flex: 1;
+  min-inline-size: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
   border-radius: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
@@ -150,7 +153,9 @@
 .ExtStyle-panelNav .Button[aria-pressed='true'] { border-bottom-color: var(--primary-color); color: var(--text-color); }
 .ExtStyle-panelNav .Button:hover { color: var(--text-color); background: var(--control-bg); }
 .ExtStyle-ruleHeader { padding: .5rem .8rem .8rem; border-bottom: 1px solid var(--ext-style-line); }
-.ExtStyle-ruleTitle { display: flex; justify-content: space-between; align-items: center; }
+.ExtStyle-ruleTitle { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.ExtStyle-ruleTitle h2 { min-inline-size: 0; overflow-wrap: anywhere; }
+.ExtStyle-ruleTitle .ExtStyle-iconButton { flex: none; }
 .ExtStyle-partPicker { width: 100%; min-width: 0; margin-block-end: .35rem; }
 .ExtStyle-scope summary { margin-block: .1rem; color: var(--muted-color); cursor: pointer; overflow-wrap: anywhere; }
 .ExtStyle-scopeFields { display: grid; gap: .5rem; margin-top: .6rem; }
@@ -176,8 +181,11 @@
   text-align: start;
   font-weight: 500;
   padding: .55rem .65rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
   background: transparent;
 }
+.ExtStyle-parts .Button > i { flex: none; }
 .ExtStyle-parts .Button:hover { background: var(--control-bg); }
 .ExtStyle-parts .Button[aria-current] { background: var(--ext-style-selected); color: var(--primary-color); }
 .ExtStyle-partGroup + .ExtStyle-partGroup { border-block-start: 1px solid var(--ext-style-line); }
@@ -190,7 +198,8 @@
 .ExtStyle-designFilters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
 .ExtStyle-designList { list-style: none; padding: 0; margin: 0; max-height: 19rem; overflow: auto; }
 .ExtStyle-designList li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .4rem; padding: .45rem 0; border-bottom: 1px solid var(--control-bg); }
-.ExtStyle-designTitle { display: grid; gap: .1rem; min-width: 0; overflow-wrap: anywhere; }
+.ExtStyle-designTitle { flex: 1 1 8rem; display: grid; gap: .1rem; min-width: 0; overflow-wrap: anywhere; }
+.ExtStyle-designList .ExtStyle-actions { margin-inline-start: auto; justify-content: flex-end; }
 .ExtStyle-designTitle small { color: var(--muted-color); }
 .ExtStyle-setup summary { cursor: pointer; }
 .ExtStyle-setup textarea { font-family: monospace; resize: vertical; }

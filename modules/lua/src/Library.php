@@ -7,11 +7,33 @@ namespace Local\Ext\Lua;
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
 use Local\Ext\Common\Input;
+use Local\Ext\Common\RestorableDraft;
+use Local\Ext\Common\RevisionHistory;
 use Local\Ext\Common\Tokens;
 
-final readonly class Library
+final readonly class Library implements RestorableDraft
 {
-    public function __construct(private ConnectionInterface $db, private Registry $registry, private Engine $engine, private Tokens $tokens) {}
+    public function __construct(private ConnectionInterface $db, private Registry $registry, private Runner $runner,
+        private Tokens $tokens, private RevisionHistory $history) {}
+
+    public function restoreState(User $actor, string $subject, array $snapshot, bool $lock): array
+    {
+        $actor->assertAdmin();
+        $draft = $this->draft($subject, $lock);
+        self::requireUnarchived($draft);
+        return ['draftRevision' => (int) $draft->revision, 'draftId' => $draft->draft_id];
+    }
+
+    public function restoreDraft(User $actor, string $subject, array $snapshot, array $expected): int
+    {
+        $version = $this->version($subject, $snapshot['version']);
+        $saved = $this->save($actor, [
+            'title' => $version->title, 'source' => $version->source, 'apis' => self::decode($version->apis),
+            'parameter_schema' => self::decode($version->parameters), 'kind' => $version->kind,
+            'imports' => self::decode($version->imports) ?? [], 'revision' => $expected['draftRevision'], 'draft_id' => $expected['draftId'],
+        ], $subject);
+        return (int) $saved['revision'];
+    }
 
     public static function decode(?string $json): mixed
     {
@@ -52,12 +74,6 @@ final readonly class Library
         return array_values(array_unique([$scope, explode(':', $scope, 2)[0].':*', '*']));
     }
 
-    public function scripts(int $contract = 1): array
-    {
-        return $this->db->table('ext_lua_scripts')->where('contract_version', $contract)->orderBy('key')->limit(100)
-            ->get(['key', 'title', 'revision', 'updated_at'])->all();
-    }
-
     public function scriptPage(array $params): array
     {
         Input::fields($params, ['q', 'archived', 'pick', 'limit', 'cursor']);
@@ -80,7 +96,7 @@ final readonly class Library
                     ->whereColumn('bindings.key', 'scripts.key'));
             }
         }
-        [$rows, $cursor] = $this->tokens->page($query, $params, 'lua-v2-scripts', column: 'scripts.key');
+        [$rows, $cursor] = $this->tokens->page($query, $params, 'lua-scripts', column: 'scripts.key');
 
         return ['items' => $rows->all(), 'next_cursor' => $cursor];
     }
@@ -97,25 +113,17 @@ final readonly class Library
 
             return ['items' => $row === null ? [] : [self::versionSummary($row)], 'next_cursor' => null];
         }
-        [$rows, $cursor] = $this->tokens->page($query, $params, 'lua-v2-versions:'.$key, descending: true, column: 'version');
+        [$rows, $cursor] = $this->tokens->page($query, $params, 'lua-versions:'.$key, descending: true, column: 'version');
 
         return ['items' => $rows->map(self::versionSummary(...))->all(), 'next_cursor' => $cursor];
     }
 
-    public function script(string $key, int $contract = 1): array
+    public function script(string $key): array
     {
         $script = $this->draft($key);
-        if ((int) $script->contract_version !== $contract) {
-            throw new Failure('script_not_found', 404);
-        }
-        if ($contract === 2) {
-            $page = $this->versionPage($key);
+        $page = $this->versionPage($key);
 
-            return ['script' => $this->scriptDto($script), 'versions' => $page['items'], 'versions_cursor' => $page['next_cursor']];
-        }
-        $versions = $this->versionQuery($key)->orderByDesc('version')->limit(100)->get()->map(self::versionSummary(...))->all();
-
-        return ['script' => $this->scriptDto($script), 'versions' => $versions];
+        return ['script' => $this->scriptDto($script), 'versions' => $page['items'], 'versions_cursor' => $page['next_cursor']];
     }
 
     private function versionQuery(string $key): \Illuminate\Database\Query\Builder
@@ -185,25 +193,21 @@ final readonly class Library
     private function managedDraft(string $key, int $revision, mixed $draftId): object
     {
         $draft = $this->draft($key, true);
-        if ((int) $draft->contract_version !== 2) {
-            throw new Failure('script_not_found', 404);
-        }
-        self::checkDraft($draft, 2, $revision, $draftId);
+        self::checkDraft($draft, $revision, $draftId);
 
         return $draft;
     }
 
-    private static function checkDraft(object $draft, int $contract, mixed $revision, mixed $draftId): void
+    private static function checkDraft(object $draft, mixed $revision, mixed $draftId): void
     {
-        if ((int) $draft->contract_version !== $contract || (int) $draft->revision !== $revision
-            || ($contract === 2 && $draft->draft_id !== $draftId)) {
+        if ((int) $draft->revision !== $revision || $draft->draft_id !== $draftId) {
             throw new Failure('draft_changed', 409);
         }
     }
 
     private function draft(string $key, bool $lock = false): object
     {
-        $query = $this->db->table('ext_lua_scripts')->where('key', self::key($key));
+        $query = $this->db->table('ext_lua_scripts')->where('contract_version', 2)->where('key', self::key($key));
 
         return ($lock ? $query->lockForUpdate() : $query)->first() ?? throw new Failure('script_not_found', 404);
     }
@@ -214,39 +218,28 @@ final readonly class Library
             'imports' => self::decode($script->imports)];
     }
 
-    public function code(array $input, int $contract = 1): array
+    private function code(array $input): array
     {
         $source = $input['source'] ?? null;
         $apis = $input['apis'] ?? [];
         if (!is_string($source) || trim($source) === '' || strlen($source) > 48 * 1024 || preg_match('//u', $source) !== 1
-            || !is_array($apis) || ($contract === 1 && !array_is_list($apis)) || count($apis) > 50) {
+            || !is_array($apis) || count($apis) > 50) {
             throw new Failure('invalid_source');
         }
-        if ($contract === 2) {
-            foreach ($apis as $name => $number) {
-                if (!is_string($name) || !is_int($number)) {
-                    throw new Failure('invalid_api_reference');
-                }
-                $this->registry->workflowMethod($name, $number);
+        foreach ($apis as $name => $number) {
+            if (!is_string($name) || !is_int($number)) {
+                throw new Failure('invalid_api_reference');
             }
-            ksort($apis, SORT_STRING);
-
-            return [$source, $apis];
+            $this->registry->workflowMethod($name, $number);
         }
-        foreach ($apis as $api) {
-            if (!is_string($api)) {
-                throw new Failure('unknown_api');
-            }
-        }
-        $apis = array_values(array_unique($apis));
-        $this->registry->versions($apis);
+        ksort($apis, SORT_STRING);
 
         return [$source, $apis];
     }
 
-    public function save(User $editor, array $input, ?string $key = null, int $contract = 1): array
+    public function save(User $editor, array $input, ?string $key = null): array
     {
-        [$source, $apis] = $this->code($input, $contract);
+        [$source, $apis] = $this->code($input);
         $title = $input['title'] ?? '';
         $schema = $input['parameter_schema'] ?? ['type' => 'object'];
         if (!is_string($title) || trim($title) === '' || mb_strlen($title) > 160
@@ -254,8 +247,8 @@ final readonly class Library
             throw new Failure('invalid_script');
         }
         Schema::definition($schema);
-        $kind = $contract === 2 ? ($input['kind'] ?? 'script') : 'script';
-        $imports = $contract === 2 ? ($input['imports'] ?? []) : [];
+        $kind = $input['kind'] ?? 'script';
+        $imports = $input['imports'] ?? [];
         if (!in_array($kind, ['script', 'library'], true) || !is_array($imports) || count($imports) > 12
             || ($kind === 'library' && ($apis !== [] || $imports !== []))) {
             throw new Failure('invalid_library_manifest');
@@ -269,19 +262,19 @@ final readonly class Library
         ksort($imports, SORT_STRING);
         $values = [
             'title' => trim($title), 'source' => $source, 'apis' => Runner::encode($apis), 'parameters' => Runner::encode($schema),
-            'editor_id' => $editor->id, 'updated_at' => self::time(), 'contract_version' => $contract,
+            'editor_id' => $editor->id, 'updated_at' => self::time(), 'contract_version' => 2,
             'kind' => $kind, 'imports' => Runner::encode((object) $imports),
         ];
-        return $this->db->transaction(function () use ($key, $input, $values, $contract, $imports): array {
+        return $this->db->transaction(function () use ($key, $input, $values, $imports): array {
             $table = $this->db->table('ext_lua_scripts');
             $old = $key === null ? null : $this->draft($key, true);
             if ($old !== null) {
-                self::checkDraft($old, $contract, $input['revision'] ?? null, $input['draft_id'] ?? null);
+                self::checkDraft($old, $input['revision'] ?? null, $input['draft_id'] ?? null);
                 self::requireUnarchived($old);
             }
             foreach (array_diff_assoc($imports, self::decode($old?->imports) ?? []) as $library => $number) {
                 $this->requireReferenceable($library);
-                if ($this->version($library, $number, 2)->kind !== 'library') {
+                if ($this->version($library, $number)->kind !== 'library') {
                     throw new Failure('library_version_required');
                 }
             }
@@ -298,22 +291,21 @@ final readonly class Library
         }, 3);
     }
 
-    public function publish(User $editor, string $key, mixed $revision, int $contract = 1, mixed $draftId = null): array
+    public function publish(User $editor, string $key, mixed $revision, mixed $draftId): array
     {
         $draft = $this->draft($key);
-        self::checkDraft($draft, $contract, $revision, $draftId);
+        self::checkDraft($draft, $revision, $draftId);
         self::requireUnarchived($draft);
-        $versions = $this->db->table('ext_lua_versions')->where('script', $key)->where('draft_revision', $revision);
+        $versions = $this->db->table('ext_lua_versions')->where('contract_version', 2)
+            ->where('script', $key)->where('draft_revision', $revision);
         if (($published = (clone $versions)->first()) !== null) {
-            if ($contract === 2) {
-                self::checkDraft($this->draft($key), $contract, $revision, $draftId);
-            }
+            self::checkDraft($this->draft($key), $revision, $draftId);
 
             return $this->publishedDto($published);
         }
-        $this->engine->compile($this->source($draft));
+        $this->runner->compile($this->source($draft));
 
-        return $this->db->transaction(function () use ($editor, $key, $revision, $versions, $contract, $draft): array {
+        return $this->db->transaction(function () use ($editor, $key, $revision, $versions, $draft): array {
             $compiled = $draft;
             $draft = $this->draft($key, true);
             self::requireUnarchived($draft);
@@ -324,17 +316,18 @@ final readonly class Library
                 return $this->publishedDto($published);
             }
             $apis = self::decode($draft->apis);
-            $dependencies = $contract === 1 ? $this->registry->versions($apis) : $this->code(['source' => $draft->source, 'apis' => $apis], 2)[1];
+            $dependencies = $this->code(['source' => $draft->source, 'apis' => $apis])[1];
             $version = 1 + (int) $this->db->table('ext_lua_versions')->where('script', $key)->max('version');
             $digest = hash('sha256', Runner::encode([$this->source($draft), $draft->parameters, $dependencies, $draft->kind]));
             $row = [
                 'script' => $key, 'version' => $version, 'draft_revision' => $revision, 'title' => $draft->title, 'source' => $draft->source,
                 'apis' => $draft->apis, 'parameters' => $draft->parameters,
                 'dependencies' => Runner::encode($dependencies), 'digest' => $digest,
-                'publisher_id' => $editor->id, 'published_at' => self::time(), 'contract_version' => $contract,
+                'publisher_id' => $editor->id, 'published_at' => self::time(), 'contract_version' => 2,
                 'kind' => $draft->kind, 'imports' => $draft->imports,
             ];
             $this->db->table('ext_lua_versions')->insert($row);
+            $this->history->publish('lua.script', $key, ['version' => $version], (int) $editor->id, $row['published_at']);
 
             return $this->publishedDto((object) $row);
         });
@@ -345,12 +338,12 @@ final readonly class Library
         return ['script' => $version->script, 'version' => (int) $version->version, 'digest' => $version->digest, 'published_at' => $version->published_at];
     }
 
-    public function version(string $key, int $version, int $contract = 1): object
+    public function version(string $key, int $version): object
     {
         $row = $this->db->table('ext_lua_versions')->where('script', self::key($key))
-            ->where('contract_version', $contract)->where('version', $version)->first() ?? throw new Failure('version_not_found', 404);
+            ->where('contract_version', 2)->where('version', $version)->first() ?? throw new Failure('version_not_found', 404);
         $apis = self::decode($row->apis);
-        $versions = $contract === 1 ? $this->registry->versions($apis) : $this->code(['source' => $row->source, 'apis' => $apis], 2)[1];
+        $versions = $this->code(['source' => $row->source, 'apis' => $apis])[1];
         if ($versions !== self::decode($row->dependencies)) {
             throw new Failure('api_version_changed', 409);
         }
@@ -366,7 +359,7 @@ final readonly class Library
         }
         $prefix = "local libraries = {}\n";
         foreach ($imports as $key => $number) {
-            $library = $this->version($key, $number, 2);
+            $library = $this->version($key, $number);
             if ($library->kind !== 'library') {
                 throw new Failure('library_version_required');
             }
@@ -381,71 +374,5 @@ final readonly class Library
         }
 
         return $source;
-    }
-
-    public function bindings(): array
-    {
-        return $this->db->table('ext_lua_bindings')->where('contract_version', 1)->orderBy('key')->limit(150)->get()
-            ->map(fn (object $row) => $this->bindingDto($row))->all();
-    }
-
-    private function bindingDto(object $row): array
-    {
-        return [...(array) $row, 'active' => (bool) $row->active, 'params' => self::decode($row->params)];
-    }
-
-    public function bind(User $actor, string $key, array $input): array
-    {
-        $key = self::key($key);
-        $hook = $input['hook'] ?? null;
-        $scope = self::scope($input['scope'] ?? '*');
-        $script = self::key($input['script'] ?? null);
-        $version = $input['version'] ?? null;
-        $active = $input['active'] ?? true;
-        $params = $input['params'] ?? [];
-        $interval = $input['interval_minutes'] ?? null;
-        if (!is_string($hook) || !is_int($version) || !is_bool($active) || !is_array($params)
-            || strlen(Runner::encode($params)) > 16384
-            || ($interval !== null && ($hook !== 'admin.users' || !is_int($interval) || $interval < 5 || $interval > 43200))) {
-            throw new Failure('invalid_binding');
-        }
-        $definition = $this->registry->hookDefinition($hook);
-        $published = $this->version($script, $version);
-        Schema::check($params, self::decode($published->parameters));
-        $phase = $definition['phase'];
-        $context = new Context($actor, $phase, $hook, null, 'binding:'.$key, $scope, $params, [], gmdate('Y-m-d\TH:i:s\Z'));
-        $apis = self::decode($published->apis);
-        if ($this->registry->allowed($apis, $context) !== $apis) {
-            throw new Failure('api_stage_denied');
-        }
-
-        return $this->db->transaction(function () use ($actor, $key, $hook, $scope, $script, $version, $active, $params, $interval, $phase, $input): array {
-            $this->db->table('ext_lua_controls')->where('id', 1)->lockForUpdate()->first();
-            $table = $this->db->table('ext_lua_bindings');
-            $old = (clone $table)->where('key', $key)->lockForUpdate()->first();
-            if ($old !== null && ((int) $old->contract_version !== 1 || (int) $old->revision !== ($input['revision'] ?? null))) {
-                throw new Failure('binding_changed', 409);
-            }
-            if ($old !== null && ($old->hook !== $hook || $old->scope !== $scope)) {
-                throw new Failure('binding_scope_changed', 409);
-            }
-            $slot = $phase === 'decision' ? ':decision' : $key;
-            $values = [
-                'key' => $key, 'hook' => $hook, 'scope' => $scope, 'slot' => $slot, 'script' => $script,
-                'version' => $version, 'active' => $active, 'params' => Runner::encode($params),
-                'revision' => 1 + (int) ($old->revision ?? 0), 'executor_id' => $actor->id,
-                'control_state' => $active ? 'enabled' : 'paused',
-                'interval_minutes' => $interval, 'next_at' => $active && $interval !== null ? self::time($interval * 60) : null,
-            ];
-            if ($old === null) {
-                if (!$table->insertOrIgnore($values)) {
-                    throw new Failure('binding_exists', 409);
-                }
-            } else {
-                $table->where('key', $key)->update($values);
-            }
-
-            return $this->bindingDto((object) $values);
-        });
     }
 }

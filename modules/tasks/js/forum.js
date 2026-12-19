@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const { api, button, createPagedList, formatAmount, notifySuccess } = window.ExtCommunity;
+  const { api, button, createPagedList, formatAmount, notifyError, notifySuccess } = window.ExtCommunity;
   const reg = flarum.reg;
   const core = name => reg.get('core', name);
   const quiet = { showError: () => false };
@@ -17,6 +17,7 @@
     task_unavailable: '当前周期不可操作。',
     criteria_unmet: '任务条件尚未达成。',
     criteria_unknown: '暂无法核验进度，请稍后重试。',
+    history_coverage_unverified: '该周期缺少历史证据，暂无法核验进度。',
     claim_expired: '该周期的领奖期限已过。',
     currency_unavailable: '奖励币种暂不可用，请在期限内重试。',
     insufficient_funds: '奖励暂无法发放，请在期限内重试。',
@@ -24,10 +25,13 @@
   };
   const code = error => error?.response?.errors?.[0]?.code;
   const errorText = error => messages[code(error)] ?? '操作未完成，请重试。';
+  const unknownResult = error => !code(error) || error?.status >= 500;
+  const staleTask = error => ['period_changed', 'definition_changed', 'task_unavailable', 'criteria_unmet',
+    'claim_expired', 'definition_not_found', 'permission_denied'].includes(code(error));
   const login = () => app.modal.show(() => reg.asyncModuleImport('flarum/forum/components/LogInModal'));
   const route = (name, params) => app.route('ext.activities' + name, params);
-  const taskUrl = (id, periodKey, groupKey) => route('.task', {
-    id, ...(periodKey ? { periodKey } : {}), ...(groupKey ? { groupKey } : {}),
+  const taskUrl = (id, periodKey, origin) => route('.task', {
+    id, ...(periodKey ? { periodKey } : {}), ...origin,
   });
   const groupParam = () => {
     const key = m.route.param('groupKey');
@@ -36,6 +40,8 @@
   const taskFilters = (availability, groupKey) => ({
     ...(availability && availability !== 'open' ? { availability } : {}), ...(groupKey ? { groupKey } : {}),
   });
+  const availabilityParam = () => ['upcoming', 'closed'].includes(m.route.param('availability')) ? m.route.param('availability') : 'open';
+  const taskOrigin = history => ({ ...taskFilters(availabilityParam(), groupParam()), ...(history ? { from: 'history' } : {}) });
   const achievementUrl = (id, filters = {}) => route('.achievement', { id, ...filters });
   const link = (text, href, attrs = {}) => m(core('common/components/Link'), { href, ...attrs }, text);
   const actionLink = (text, href, primary = false) => link(text, href, { className: 'Button' + (primary ? ' Button--primary' : '') });
@@ -56,7 +62,7 @@
   };
   const rewardText = (rewards, currencies) => rewards.map(reward => {
     const unit = currencies?.[reward.currencyId];
-    return unit ? formatAmount(reward.amount, unit.scale) + ' ' + unit.name : reward.label;
+    return unit ? formatAmount(reward.amount, unit.scale) + ' ' + unit.name : reward.label ?? '奖励';
   }).join(' · ');
   const expired = task => task.claimClosed;
   const ready = task => task.viewer?.completion && !task.viewer.claim && task.rewards.length > 0 && !expired(task);
@@ -72,10 +78,24 @@
   };
   const status = (text, accent = false) => m('span.ExtActivity-status', { className: accent ? 'is-active' : undefined }, text);
 
-  function walletLinks(currencies, ids) {
-    const values = [...new Set(ids.filter(Boolean))];
-    return values.length ? m('.ExtActivity-actions', values.map(id => actionLink(values.length === 1
-      ? '查看钱包流水' : '查看' + (currencies?.[id]?.name ?? '币种') + '流水', app.route('ext.wallet', { currencyId: id })))) : null;
+  function rewardLinks(rewards, currencies, history = false) {
+    const links = [];
+    const payments = new Set();
+    const products = rewards.filter(entry => (entry.receipt ?? entry).productId);
+    for (const entry of rewards) {
+      const reward = entry.receipt ?? entry;
+      if (reward.transactionId && !payments.has(reward.transactionId)) {
+        payments.add(reward.transactionId);
+        const amount = rewardText([reward], currencies);
+        const description = '查看流水 #' + reward.transactionId;
+        links.push(link(history ? amount : description, app.route('ext.wallet', { transactionId: reward.transactionId }),
+          { 'aria-label': amount + ' · ' + description }));
+      } else if (reward.productId) {
+        const label = products.length > 1 ? reward.label : '查看背包';
+        links.push(link(label, app.route('ext.shop.backpack', { username: app.session.user.slug(), item: reward.entitlementId })));
+      }
+    }
+    return links.length ? m('.ExtActivity-actions.ExtActivity-receipts', links) : null;
   }
 
   function taskState(task) {
@@ -149,73 +169,203 @@
     return state.actions.get(key);
   };
 
+  const snapshot = list => list && { items: list.items, cursor: list.nextCursor, meta: list.meta, currencies: list.currencies };
+  function restoreList(list, saved) {
+    list.replace(saved.items, saved.cursor);
+    list.meta = saved.meta;
+    list.currencies = saved.currencies;
+  }
+
+  let taskReturn;
+  function taskLink(state, item, kind) {
+    const origin = taskOrigin(kind === 'history');
+    const id = item.taskId ?? item.id;
+    const row = kind + '-' + item.id;
+    return link(item.title, taskUrl(id, item.periodKey, origin), {
+      className: kind === 'history' ? undefined : 'ExtActivity-name', 'data-task-row': row,
+      onclick: event => {
+        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        taskReturn = null;
+        const list = state.history || state.tasks;
+        if (!list?.items || list.failure || (state.actions && [...state.actions.values()].some(op => op.busy))) return;
+        taskReturn = { owner: app.session.user, origin: JSON.stringify(origin), id, row, scroll: window.scrollY,
+          claim: kind === 'history' ? item.id : item.viewer?.claim?.id,
+          period: item.periodKey ?? item.viewer?.periodKey, list: snapshot(list), pending: snapshot(state.pending),
+          claimedInList: state.claimedInList };
+      },
+    });
+  }
+
   function pendingRows(state, list) {
     return m('ul.ExtActivity-rows', (list.items ?? []).map(item => {
       const operation = listOperation(state, item.taskId, item.periodKey);
       return m('li.ExtActivity-row', { key: item.id }, [
         m('.ExtActivity-summary', [
-          link(item.title, taskUrl(item.taskId, item.periodKey), { className: 'ExtActivity-name' }),
+          taskLink(state, item, 'pending'),
           m('.ExtActivity-meta', [
             m('span', item.periodKey === 'lifetime' ? periodLabels.lifetime : item.periodKey.split(':')[1]),
             item.claimUntil ? m('span', ['领奖截止 ', time(item.claimUntil, item.timeZone)]) : null,
           ]),
           m('.ExtActivity-reward', rewardText(item.rewards, list.currencies)),
-          operation.error ? m('p.ExtActivity-error[role=alert]', operation.error) : null,
+          operation.batchError && m('small.ExtActivity-claimError', operation.batchError),
         ]),
-        button(operation.busy ? '领取中…' : '领取奖励', () => actFromList(state, item, 'claims', operation), operation.busy, true),
+        operation.done ? status('已领取') : claimButton(state, item, operation, !!state.batch || list.busy),
       ]);
     }));
   }
 
+  function claimButton(state, item, operation, disabled = false) {
+    const label = operation.verify ? '核对领取' : operation.busy ? '领取中…' : operation.failed ? '重试领取' : '领取奖励';
+    return button(label, () => actFromList(state, item, 'claims', operation), disabled || operation.busy, true);
+  }
+
+  // A lost response can mean the payment succeeded. Verify the same period before offering a retry.
+  async function claimFromList(state, operation, id, body) {
+    if (!operation.verify) {
+      try {
+        return await api('/tasks/' + id + '/claims', 'POST', body, quiet);
+      } catch (error) {
+        if (!current(state) || !unknownResult(error)) throw error;
+        operation.verify = true;
+      }
+    }
+    const { data } = await api(query('/tasks/' + id, { periodKey: body.periodKey }), 'GET', undefined, quiet);
+    if (data.viewer?.claim) return { data: data.viewer.claim };
+    operation.expired = expired(data);
+    operation.verify = !ready(data);
+    return null;
+  }
+
+  async function claimVisible(state) {
+    const list = state.pending;
+    if (!current(state) || list.busy || state.batch || state.claimsBusy || !list.items?.length) return;
+    const items = list.items;
+    const remaining = [];
+    let expiredCount = 0;
+    const batch = state.batch = { completed: 0, total: items.length };
+    taskReturn = treeReturn = null;
+    try {
+      while (batch.completed < items.length) {
+        const selected = items.slice(batch.completed, batch.completed + 20);
+        const { data } = await api('/tasks/claims', 'POST', { completionIds: selected.map(item => item.id) }, quiet);
+        if (!current(state)) return;
+        for (const [index, item] of selected.entries()) {
+          const result = data[index];
+          if (result?.id !== item.id || !(result.claimId || result.error)) throw new Error('Invalid claim result');
+          const operation = listOperation(state, item.taskId, item.periodKey);
+          if (result.claimId) operation.done = true;
+          else if (result.error === 'claim_expired' || result.error === 'completion_not_found') expiredCount++;
+          else {
+            operation.failed = true;
+            operation.verify = false;
+            operation.batchError = messages[result.error] ?? '暂未领取，请重试。';
+            remaining.push(item);
+          }
+          batch.completed++;
+        }
+        redraw(state);
+      }
+      list.replace(remaining);
+      if (remaining.length) notifyError(remaining.length + ' 项未领取，请查看对应原因。');
+      else if (expiredCount) notifyError('部分奖励已失效，已更新待领列表。');
+      else notifySuccess('已领取 ' + items.length + ' 项奖励。');
+      if (!remaining.length && list.nextCursor) await loadCollection(state, list, list.nextCursor);
+    } catch (error) {
+      if (!current(state)) return;
+      list.replace(remaining.concat(items.slice(batch.completed)));
+      notifyError(unknownResult(error) ? '部分领取结果未确认，可安全重试。' : errorText(error));
+    } finally {
+      state.batch = null;
+      redraw(state);
+    }
+  }
+
   async function actFromList(state, item, action, operation) {
-    if (operation.busy) return;
+    if (operation.busy || state.batch || !current(state)) return;
     operation.busy = true;
-    operation.error = null;
+    operation.batchError = null;
+    operation.failed = false;
+    operation.expired = false;
+    if (action === 'claims') state.claimsBusy = (state.claimsBusy ?? 0) + 1;
     const id = item.taskId ?? item.id;
     const periodKey = item.periodKey ?? item.viewer.periodKey;
     try {
-      const { data } = await api('/tasks/' + id + '/' + action, 'POST', { periodKey, definitionRevision: item.definitionRevision }, quiet);
+      const body = { periodKey, definitionRevision: item.definitionRevision };
+      const result = action === 'claims' ? await claimFromList(state, operation, id, body)
+        : await api('/tasks/' + id + '/' + action, 'POST', body, quiet);
       if (!current(state)) return;
+      if (!result) {
+        operation.failed = true;
+        const reason = operation.expired ? messages.claim_expired : operation.verify ? '当前周期暂不可领取，请重新核对。' : '尚未领取，可重试。';
+        notifyError(reason);
+        if (operation.verify) await loadCollection(state, state.tasks ?? state.pending);
+        return false;
+      }
+      const { data } = result;
+      taskReturn = treeReturn = null;
       const task = state.tasks?.find(id);
       if (task?.viewer?.periodKey === periodKey) {
         task.viewer[action === 'participations' ? 'participation' : 'claim'] = data;
+        if (action === 'claims') {
+          task.viewer.progress = null;
+          state.claimedInList = true;
+        }
       }
       if (action === 'claims' && state.pending?.items) {
         const pending = state.pending;
         const remaining = pending.items.filter(row => row.taskId !== id || row.periodKey !== periodKey);
         pending.replace(remaining);
+        if (!remaining.length && pending.nextCursor) loadCollection(state, pending, pending.nextCursor);
       }
       notifySuccess(action === 'participations' ? '已接取任务。' : '已领取奖励。');
     } catch (error) {
-      if (current(state)) operation.error = errorText(error);
+      if (!current(state)) return;
+      operation.failed = true;
+      const reason = operation.verify && unknownResult(error) ? '暂时无法核对领取结果，请重试核对。' : errorText(error);
+      if (action === 'claims' && staleTask(error)) operation.verify = true;
+      notifyError(reason);
+      if (staleTask(error)) {
+        await loadCollection(state, state.tasks ?? state.pending);
+      }
     } finally {
       operation.busy = false;
+      if (action === 'claims') state.claimsBusy--;
       redraw(state);
     }
   }
 
   function taskRow(task, state) {
     const operation = task.viewer ? listOperation(state, task.id, task.viewer.periodKey) : {};
+    const progress = task.viewer?.progress;
     return m('li.ExtActivity-row.ExtTask-row', { key: task.id }, [
       m('.ExtActivity-summary', [
         m('.ExtActivity-itemHeading', [
-          m('h3', link(task.title, taskUrl(task.id, null, state.groupKey), { className: 'ExtActivity-name' })),
+          m('h3', taskLink(state, task, 'task')),
           status(taskState(task), !!ready(task)),
         ]),
         m('.ExtActivity-meta', [
           m('span', periodLabels[task.period]),
+          progress && Number(progress.target) > 0 ? m('strong.ExtTask-count', [
+            progress.current + ' / ' + progress.target + ' ' + progress.unit,
+          ]) : null,
           task.availability === 'upcoming' && task.startsAt ? m('span', ['开放于 ', time(task.startsAt, task.timeZone)]) : null,
           task.availability !== 'upcoming' && task.endsAt ? m('span', ['活动结束 ', time(task.endsAt, task.timeZone)]) : null,
           ready(task) && task.claimUntil ? m('span', ['领奖截止 ', time(task.claimUntil, task.timeZone)]) : null,
         ]),
         task.conditionSummary || task.description ? m('p.ExtActivity-preview', task.conditionSummary || task.description) : null,
         task.rewards.length ? m('.ExtActivity-reward', rewardText(task.rewards, state.tasks.currencies)) : null,
-        operation.error ? m('p.ExtActivity-error[role=alert]', operation.error) : null,
       ]),
       canJoin(task) ? button(operation.busy ? '接取中…' : '接取任务', () => actFromList(state, task, 'participations', operation), operation.busy, true)
         : ready(task) && !state.pending?.items?.some(item => item.taskId === task.id && item.periodKey === task.viewer.periodKey)
-          ? button(operation.busy ? '领取中…' : '领取奖励', () => actFromList(state, task, 'claims', operation), operation.busy, true) : null,
+          ? claimButton(state, task, operation) : null,
     ]);
+  }
+
+  function taskRows(state, items) {
+    if (!state.claimedInList) return items.map(task => taskRow(task, state));
+    const active = [], claimed = [];
+    for (const item of items) (item.viewer?.claim ? claimed : active).push(taskRow(item, state));
+    return active.concat(claimed);
   }
 
   function taskGroups(state) {
@@ -233,56 +383,110 @@
           className: 'Button Button--text', 'aria-label': '查看全部' + taskGroupLabel(key),
         }) : null,
       ]),
-      m('ul.ExtActivity-rows', (rows.get(key) ?? []).map(task => taskRow(task, state))),
+      m('ul.ExtActivity-rows', taskRows(state, rows.get(key) ?? [])),
     ]));
   }
+
+  window.ExtCommunity.PendingClaims = {
+    oninit({ state }) {
+      state.viewer = viewerId();
+      state.actions = new Map();
+      state.pending = collection(state, '/tasks/pending-claims');
+      loadCollection(state, state.pending);
+    },
+    onremove: remove,
+    view({ state }) {
+      if (!current(state)) return null;
+      const list = state.pending;
+      const batch = state.batch;
+      const bulk = list.items?.length > 1 && button(batch ? '领取中 ' + batch.completed + ' / ' + batch.total
+        : '领取这 ' + list.items.length + ' 项', () => claimVisible(state), !!batch || !!state.claimsBusy || list.busy, true);
+      return m('section.ExtActivity-section', [
+        ...(bulk ? [m('.ExtActivity-actions.ExtActivity-bulk', bulk)] : []),
+        pendingRows(state, list),
+        !batch && collectionFeedback(state, list, m('p.ExtActivity-note', '暂无待领取的奖励。')),
+        !batch && !state.claimsBusy && more(state, list),
+      ]);
+    },
+  };
 
   const Tasks = {
     oninit({ state }) {
       state.viewer = viewerId();
-      state.pendingOnly = m.route.param('view') === 'pending';
+      const history = m.route.param('view') === 'history' && !!state.viewer;
+      const saved = taskReturn;
+      taskReturn = null;
+      if (saved && saved.owner === app.session.user && saved.origin === JSON.stringify(taskOrigin(history))) state.restore = saved;
       state.groupKey = groupParam();
-      const availability = m.route.param('availability');
-      state.availability = ['open', 'upcoming', 'closed'].includes(availability) ? availability : 'open';
+      state.availability = availabilityParam();
+      if (history) {
+        state.history = collection(state, '/tasks/claim-history');
+        if (state.restore) restoreList(state.history, saved.list);
+        else loadCollection(state, state.history);
+        return;
+      }
       state.actions = new Map();
-      if (state.viewer) {
-        state.pending = collection(state, '/tasks/pending-claims', state.pendingOnly ? {} : { limit: 3 });
-        if (state.pendingOnly) loadCollection(state, state.pending);
-      }
-      if (!state.pendingOnly) {
-        state.tasks = collection(state, '/tasks', {
-          availability: state.availability, ...(state.groupKey ? { groupKey: state.groupKey } : { grouped: '1' }),
-        });
-        loadCollection(state, state.tasks);
-      }
+      if (state.viewer) state.pending = collection(state, '/tasks/pending-claims', { limit: 3 });
+      state.tasks = collection(state, '/tasks', {
+        availability: state.availability, ...(state.groupKey ? { groupKey: state.groupKey } : { grouped: '1' }),
+      });
+      if (state.restore) {
+        restoreList(state.tasks, saved.list);
+        if (saved.pending?.items) restoreList(state.pending, saved.pending);
+        state.claimedInList = saved.claimedInList;
+      } else loadCollection(state, state.tasks);
+    },
+    oncreate({ state }) {
+      if (!state.restore) return;
+      const { row, scroll } = state.restore;
+      state.restore = null;
+      requestAnimationFrame(() => {
+        if (!current(state)) return;
+        const target = document.querySelector('.ExtActivity-body [data-task-row="' + row + '"]');
+        if (!target) return document.querySelector('.ExtActivity-header h1')?.focus();
+        window.scrollTo(0, scroll);
+        target.focus({ preventScroll: true });
+      });
     },
     onremove: remove,
     view({ state }) {
       const pending = state.pending;
-      if (state.pendingOnly) {
+      if (state.history) {
+        const history = state.history;
         return m('section.ExtActivity-section', [
-          m('.ExtActivity-itemHeading', [m('h2', '待领奖'), link('返回任务', route(''))]),
-          pending ? [
-            pendingRows(state, pending), collectionFeedback(state, pending, m('p.ExtActivity-note', '当前没有待领取的奖励。')), more(state, pending),
-          ] : button('登录后查看待领奖', login, false, true),
+          m('.ExtActivity-itemHeading', [m('h2', '领奖记录'), link('返回任务', route('', taskFilters(state.availability, state.groupKey)))]),
+          m('ul.ExtActivity-rows', (history.items ?? []).map(item => m('li.ExtActivity-row', { key: item.id }, [
+            m('.ExtActivity-summary', [
+              m('h3', taskLink(state, item, 'history')),
+              m('.ExtActivity-meta', [time(item.claimedAt), item.periodKey !== 'lifetime' ? m('span', '周期起始 ' + item.periodKey.split(':')[1]) : null,
+                m('span', '版本 ' + item.definitionRevision)]),
+              item.rewards.some(r => r.productId) ? m('.ExtActivity-reward', rewardText(item.rewards.filter(r => r.productId), history.currencies)) : null,
+            ]),
+            rewardLinks(item.rewards, history.currencies, true),
+          ]))),
+          collectionFeedback(state, history, m('p.ExtActivity-note', '暂无领奖记录。')), more(state, history),
         ]);
       }
       return [
-        pending?.items?.length || pending?.nextCursor ? m('section.ExtActivity-pending', [
+        pending?.items?.length || pending?.nextCursor || pending?.failure || pending?.busy ? m('section.ExtActivity-pending', [
           m('.ExtActivity-itemHeading', [
-            m('h2', '待领奖'), pending.nextCursor ? link('查看全部待领奖', route('', { view: 'pending' })) : null,
+            m('h2', '待领奖'), pending.nextCursor ? link('查看全部', app.route('ext.todo')) : null,
           ]),
           pendingRows(state, pending),
+          collectionFeedback(state, pending, null),
         ]) : null,
-        choices('任务状态', ['open', 'upcoming', 'closed'].map(key => [
-          availabilityLabels[key], route('', taskFilters(key, state.groupKey)), state.availability === key,
-        ])),
+        m('.ExtActivity-itemHeading', [
+          choices('任务状态', ['open', 'upcoming', 'closed'].map(key => [
+            availabilityLabels[key], route('', taskFilters(key, state.groupKey)), state.availability === key,
+          ])),
+          state.viewer ? link('领奖记录', route('', { view: 'history', ...taskFilters(state.availability, state.groupKey) })) : null,
+        ]),
         state.groupKey ? m('section.ExtTask-group', [
           m('.ExtActivity-itemHeading', [
             m('h2', taskGroupLabel(state.groupKey)),
             link('全部任务组', route('', taskFilters(state.availability)), { className: 'Button Button--text' }),
           ]),
-          m('ul.ExtActivity-rows', (state.tasks.items ?? []).map(task => taskRow(task, state))),
+          m('ul.ExtActivity-rows', taskRows(state, state.tasks.items ?? [])),
         ]) : m('.ExtTask-groups', taskGroups(state)),
         collectionFeedback(state, state.tasks, m('p.ExtActivity-note', '暂无' + availabilityLabels[state.availability] + '的任务。')),
         more(state, state.tasks),
@@ -307,42 +511,30 @@
     }
 
     const nodes = new Map(items.map(item => [item.id, { item, children: [] }]));
-    const included = new Set();
-    let earnedCount = 0;
     const suggestions = [];
     for (const { item } of nodes.values()) {
       const obtained = earned(item);
-      if (obtained) earnedCount++;
-      if (filter && obtained !== (filter === 'earned')) continue;
       const parent = nodes.get(item.display?.parentId)?.item;
       if (suggestions.length < 2 && (filter === 'earned' || !obtained) && (!parent || earned(parent))) {
         suggestions.push(item);
-      }
-      let node = nodes.get(item.id);
-      while (node && !included.has(node.item.id)) {
-        included.add(node.item.id);
-        node = nodes.get(node.item.display?.parentId);
       }
     }
 
     const roots = [];
     const waiting = [];
-    for (const [id, node] of nodes) {
-      if (!included.has(id)) continue;
+    for (const node of nodes.values()) {
       const parentId = node.item.display?.parentId;
       const parent = nodes.get(parentId);
       if (parent) parent.children.push(node);
-      else (parentId && list.nextCursor ? waiting : roots).push(node);
+      else (!filter && parentId && list.nextCursor ? waiting : roots).push(node);
     }
-    return state.branches = { items, filter, cursor: list.nextCursor, included, roots, waiting, earnedCount, suggestions };
+    return state.branches = { items, filter, cursor: list.nextCursor, roots, waiting, suggestions };
   }
 
   function achievementOverview(state, groupKey, filters, branches) {
-    const { items, earnedCount, cursor, suggestions } = branches;
-    const total = cursor ? '已加载 ' + items.length + ' 项' : '共 ' + items.length + ' 项';
+    const { suggestions } = branches;
     return m('section.ExtAchievement-overview', [
       m('h2', groupLabel(groupKey ?? 'general')),
-      m('p.ExtActivity-note', state.viewer ? total + ' · 已获得 ' + earnedCount + ' 项' : total + '成就'),
       suggestions.length ? m('ul.ExtAchievement-suggestions', suggestions.map(item =>
         m('li', { key: item.id }, achievementReference(item, filters, item.title, state)))) : null,
     ]);
@@ -351,9 +543,8 @@
   function rememberTree(state, id) {
     const list = state.achievements;
     treeReturn = {
-      viewer: state.viewer, route: m.route.get(), group: list.meta?.groupKey, filter: state.awardState,
-      collapsed: state.collapsed, scroll: window.scrollY, id, items: list.items,
-      cursor: list.nextCursor, meta: list.meta, currencies: list.currencies,
+      owner: app.session.user, route: m.route.get(), group: list.meta?.groupKey, filter: state.awardState,
+      collapsed: state.collapsed, scroll: window.scrollY, id, ...snapshot(list),
     };
   }
 
@@ -370,7 +561,6 @@
     if (window.matchMedia(wideTree).matches && (!group || group === state.achievements.meta?.groupKey)) {
       const list = state.achievements;
       if (list.find(id)) {
-        if (!achievementBranches(state).included.has(id)) state.awardState = '';
         for (let item = list.find(id); item?.display?.parentId; item = list.find(item.display.parentId)) {
           state.collapsed.delete(item.display.parentId);
         }
@@ -414,17 +604,15 @@
       const group = typeof groupKey === 'string' && /^[a-z][a-z0-9_.-]{0,79}$/.test(groupKey) ? { groupKey } : {};
       const back = treeReturn;
       treeReturn = null;
-      const restore = back?.viewer === state.viewer && (back.route === m.route.get() || (group.groupKey && group.groupKey === back.group)) ? back : null;
+      const restore = back && back.owner === app.session.user && back.filter === state.awardState
+        && (back.route === m.route.get() || group.groupKey === back.group) ? back : null;
       state.collapsed = restore?.collapsed ?? new Set();
-      const list = collection(state, '/achievements', { ...group, limit: '50' });
+      const list = collection(state, '/achievements', { ...achievementFilters(group.groupKey, state.awardState), limit: '50' });
       state.achievements = list;
       if (restore?.items) {
         state.restore = restore;
-        state.awardState = restore.filter;
         if (restore.group) list.params.groupKey = restore.group;
-        list.replace(restore.items, restore.cursor);
-        list.meta = restore.meta;
-        list.currencies = restore.currencies;
+        restoreList(list, restore);
       } else {
         loadCollection(state, list);
       }
@@ -446,7 +634,7 @@
     },
     view({ state }) {
       const list = state.achievements;
-      const { groupKey, groups = [] } = list.meta ?? {};
+      const { groupKey, groups = [], total, earned: earnedCount } = list.meta ?? {};
       const filters = achievementFilters(groupKey, state.awardState);
       const branches = achievementBranches(state);
       const { roots, waiting } = branches;
@@ -456,13 +644,11 @@
             .map(([key, label]) => m('button.Button', {
               type: 'button', 'aria-pressed': String(state.awardState === key),
               onclick: () => {
-                state.awardState = key;
-                if (state.detail && !achievementBranches(state).included.has(state.detail.id)) {
-                  state.detail.removed = true;
-                  state.detail = null;
-                }
+                if (key !== state.awardState) m.route.set(route('.achievements', achievementFilters(groupKey ?? groupParam(), key)));
               },
             }, label))) : null,
+          total !== undefined ? m('span.ExtActivity-note.ExtAchievement-count', state.viewer
+            ? '本组已获得 ' + earnedCount + ' / ' + total : '本组共 ' + total + ' 项') : null,
           groups.length > 1 ? m('label.ExtActivity-group', ['分组', m('select.FormControl', {
             value: groupKey, onchange: event => m.route.set(route('.achievements', achievementFilters(event.target.value, state.awardState))),
           }, [...new Set([groupKey, ...groups])].map(key => m('option', { value: key, key }, groupLabel(key))))]) : null,
@@ -473,9 +659,8 @@
             waiting.length ? m('.ExtAchievement-unplaced', [
               m('h2', '更多成就'), branchList(state, waiting, filters),
             ]) : null,
-            collectionFeedback(state, list, m('p.ExtActivity-note', '当前分组暂无成就。')),
-            !list.busy && !list.failure && list.items?.length && !roots.length && !waiting.length
-              ? m('p.ExtActivity-note', list.nextCursor ? '已加载的成就中暂无符合条件的项目。' : '当前分组暂无符合条件的成就。') : null,
+            collectionFeedback(state, list, m('p.ExtActivity-note', state.awardState && total
+              ? '当前分组暂无符合条件的成就。' : '当前分组暂无成就。')),
             more(state, list),
           ]),
           list.items?.length ? m('aside.ExtAchievement-inspector', { 'aria-label': state.detail ? '成就详情' : '成就概览' },
@@ -510,12 +695,22 @@
       }
       if (!current(state)) return;
       const { data, meta = {} } = response;
+      if (mode === 'tasks' && taskReturn?.id === state.id && taskReturn.period === data.selectedPeriodKey
+        && taskReturn.claim !== data.viewer?.claim?.id) taskReturn = null;
+      if (mode === 'achievements' && treeReturn) {
+        const prior = treeReturn.items?.find(row => row.id === data.id);
+        if (prior && (prior.award?.status !== data.award?.status || prior.award?.id !== data.award?.id)) treeReturn = null;
+      }
       state.item = data;
       state.currencies = meta.currencies;
       state.check = meta.check ?? null;
       if (!state.inline) app.setTitle(data.title);
     } catch (error) {
-      if (current(state)) state.loadError = errorText(error);
+      if (current(state)) {
+        if (mode === 'tasks') taskReturn = null;
+        else treeReturn = null;
+        state.loadError = errorText(error);
+      }
     } finally {
       state.loading = false;
       redraw(state);
@@ -550,19 +745,23 @@
       }, quiet);
       if (!current(state)) return;
       task.viewer[fields[action]] = data;
+      taskReturn = treeReturn = null;
       state.check = null;
       state.claimFailed = false;
-      app.alerts.show({ type: 'success' }, { participations: '已接取任务。', completions: '已确认达成。', claims: '已领取奖励。' }[action]);
+      notifySuccess({ participations: '已接取任务。', completions: '已确认达成。', claims: '已领取奖励。' }[action]);
       task.canCheck = action === 'participations';
       if (task.canCheck) await checkTask(state);
     } catch (error) {
       if (!current(state)) return;
       state.claimFailed = action === 'claims';
-      if (!code(error) || ['period_changed', 'definition_changed', 'task_unavailable', 'criteria_unmet', 'claim_expired'].includes(code(error))) {
+      if (unknownResult(error) || staleTask(error)) {
+        taskReturn = treeReturn = null;
         state.check = null;
         await loadDetail(state, 'tasks');
       }
-      if (current(state) && !state.item?.viewer?.[fields[action]]) state.error = errorText(error);
+      if (!current(state)) return;
+      if (state.item?.viewer?.[fields[action]]) notifySuccess('已核对，操作已完成。');
+      else notifyError(state.loadError ? '暂时无法核对操作结果，请重试读取任务。' : errorText(error));
     } finally {
       state.writing = false;
       redraw(state);
@@ -570,16 +769,15 @@
   }
 
   function taskAction(state, task, destination) {
-    const busy = state.writing || state.checking;
+    const busy = state.writing || state.checking || state.loading || !!state.loadError;
     if (state.viewer === null && task.availability === 'open') return button('登录后参与', login, false, true);
     if (task.viewer?.claim) {
-      return walletLinks(state.currencies, task.viewer.claim.rewards
-        .filter(item => item.receipt?.transactionId).map(item => item.receipt.currencyId));
+      return rewardLinks(task.viewer.claim.rewards, state.currencies);
     }
     if (canJoin(task)) return button('接取任务', () => performTask(state, 'participations'), busy, true);
     const checked = state.check?.definitionRevision === task.definitionRevision ? state.check : null;
     if (ready(task) || (task.rewards.length && checked?.claimable && !expired(task))) {
-      return button(state.claimFailed ? '重试领奖' : '领取奖励', () => performTask(state, 'claims'), busy, true);
+      return button(state.claimFailed ? '重试领取' : '领取奖励', () => performTask(state, 'claims'), busy, true);
     }
     if (checked?.completable) return button('确认达成', () => performTask(state, 'completions'), busy, true);
     if (task.canCheck) {
@@ -608,17 +806,17 @@
     ]);
   }
 
-  function periodPicker(task, groupKey) {
+  function periodPicker(task, origin) {
     if (task.period === 'lifetime') return null;
     return m('.ExtActivity-periodPicker', [
       choices('任务周期', [
-        ['本期', taskUrl(task.id, null, groupKey), task.selectedPeriodKey === task.currentPeriodKey],
-        ...(task.previousPeriodKey ? [['上期', taskUrl(task.id, task.previousPeriodKey, groupKey), task.selectedPeriodKey === task.previousPeriodKey]] : []),
+        ['本期', taskUrl(task.id, null, origin), task.selectedPeriodKey === task.currentPeriodKey],
+        ...(task.previousPeriodKey ? [['上期', taskUrl(task.id, task.previousPeriodKey, origin), task.selectedPeriodKey === task.previousPeriodKey]] : []),
       ]),
       m('details.ExtActivity-history', [m('summary', '查看其他周期'), m('form.ExtActivity-form', { onsubmit: event => {
         event.preventDefault();
         const date = new FormData(event.currentTarget).get('periodStart');
-        if (date) m.route.set(taskUrl(task.id, task.period + ':' + date, groupKey));
+        if (date) m.route.set(taskUrl(task.id, task.period + ':' + date, origin));
       } }, [
         m('label.ExtActivity-date', ['周期起始日', m('input.FormControl[type=date][required]', {
           name: 'periodStart',
@@ -651,9 +849,14 @@
         : m('span.ExtActivity-note', condition.discussion.title)) : null,
       child && condition.progress ? m('.ExtActivity-note',
         condition.progress.current + ' / ' + condition.progress.target + ' ' + (condition.progress.unit ?? '')) : null,
-      condition.children?.length ? m('ul', condition.children.map(item => m('li', conditionText(item, reference, !!reference)))) : null,
-      condition.hasMore ? m('p.ExtActivity-note', '还有其他条件。') : null,
+      condition.children?.length ? conditionChildren(condition.children, reference) : null,
     ]);
+  }
+
+  function conditionChildren(children, reference) {
+    const list = items => m('ul', items.map(item => m('li', conditionText(item, reference, !!item.state))));
+    return children.length <= 5 ? list(children) : [list(children.slice(0, 4)),
+      m('details', [m('summary', '其余 ' + (children.length - 4) + ' 项条件'), list(children.slice(4))])];
   }
 
   function achievementProgress(state, item) {
@@ -680,6 +883,10 @@
   function achievementDetails(state, reference) {
     const item = state.item;
     if (!item) return null;
+    const personal = item.award;
+    const paid = personal?.rewardStatus === 'paid';
+    const previous = personal && personal.definitionRevision !== item.definitionRevision;
+    const rewards = personal?.rewards ?? item.rewards;
     return m('section.ExtActivity-detail.ExtAchievement-detail', [
       item.parent ? m('p.ExtAchievement-branchPath', [
         '分支 · ', reference({ ...item.parent, groupKey: item.display?.groupKey }, item.parent.title),
@@ -687,14 +894,15 @@
       m('.ExtActivity-itemHeading', [m('h2', [achievementIcon(item), item.title]), awardState(item, state.viewer)]),
       item.description ? m('p.ExtActivity-description', item.description) : null,
       achievementProgress(state, item),
-      item.rewards.length ? m('p.ExtActivity-reward', ['奖励 ', rewardText(item.rewards, state.currencies)]) : null,
+      rewards.length ? m('p.ExtActivity-reward', [paid ? '已发放 ' : '奖励 ', rewardText(rewards, state.currencies),
+        previous && m('small', ' · v' + personal.definitionRevision)]) : null,
       m('dl.ExtActivity-details', [
-        item.condition || item.conditionLabel ? [m('dt', '获得条件'), m('dd', conditionText(item.condition, reference) ?? item.conditionLabel)] : null,
+        previous && item.rewards.length ? [m('dt', '当前奖励'), m('dd', rewardText(item.rewards, state.currencies))] : null,
+        item.condition || item.conditionLabel ? [m('dt', previous ? '当前条件' : '获得条件'), m('dd', conditionText(item.condition, reference) ?? item.conditionLabel)] : null,
         earned(item) ? [m('dt', '获得时间'), m('dd', time(item.award.awardedAt))] : null,
-        awardReward(item) ? [m('dt', '奖励状态'), m('dd', awardReward(item))] : null,
+        !paid && awardReward(item) ? [m('dt', '奖励状态'), m('dd', awardReward(item))] : null,
       ]),
-      earned(item) && item.award.rewardStatus === 'paid'
-        ? walletLinks(state.currencies, item.rewards.map(reward => reward.currencyId)) : null,
+      paid ? rewardLinks(rewards, state.currencies) : null,
     ]);
   }
 
@@ -710,7 +918,9 @@
       state.viewer = viewerId();
       state.id = m.route.param('id');
       state.periodKey = m.route.param('periodKey');
-      state.groupKey = groupParam();
+      state.origin = taskOrigin(m.route.param('from') === 'history' && !!state.viewer);
+      if (taskReturn?.owner !== app.session.user || taskReturn?.id !== state.id
+        || taskReturn?.origin !== JSON.stringify(state.origin)) taskReturn = null;
       state.focusClaim = m.route.param('focus') === 'claim';
       loadDetail(state, 'tasks');
     },
@@ -733,8 +943,10 @@
       ].filter(Boolean) : [];
       return [
         m('.ExtActivity-actions', [
-          link('返回任务', route('', taskFilters(task?.availability, state.groupKey))),
-          !task && state.periodKey ? link('查看本期', taskUrl(state.id, null, state.groupKey)) : null,
+          state.origin.from === 'history'
+            ? link('返回领奖记录', route('', { view: 'history', ...taskFilters(state.origin.availability, state.origin.groupKey) }))
+            : link('返回任务', route('', state.origin)),
+          !task && state.periodKey ? link('查看本期', taskUrl(state.id, null, state.origin)) : null,
         ]),
         detailFeedback(state, () => loadDetail(state, 'tasks')),
         task ? [
@@ -744,7 +956,7 @@
             task.rewards.length ? m('p.ExtActivity-reward', rewardText(task.rewards, state.currencies)) : null,
             task.condition || task.conditionLabel ? m('.ExtTask-goal', [
               m('h3', '达成条件'),
-              conditionText(task.condition, null, false, !destination || !!hasClaimAction) ?? task.conditionLabel,
+              conditionText(task.condition, (target, title) => achievementReference(target, {}, title), false, !destination || !!hasClaimAction) ?? task.conditionLabel,
             ]) : null,
             taskProgress(state, task),
             state.focusClaim && task && ready(task) ? m('div', {
@@ -753,7 +965,7 @@
             state.writing ? m('p.ExtActivity-note[role=status]', '正在处理…') : null,
             state.error ? m('p.ExtActivity-error[role=alert]', state.error) : null,
           ]),
-          periodPicker(task, state.groupKey),
+          periodPicker(task, state.origin),
           details.length ? m('dl.ExtActivity-details', details) : null,
         ] : null,
       ];
@@ -764,7 +976,7 @@
     oninit({ state }) {
       state.viewer = viewerId();
       state.id = m.route.param('id');
-      state.awardState = m.route.param('awardState');
+      state.awardState = state.viewer && ['earned', 'unearned'].includes(m.route.param('awardState')) ? m.route.param('awardState') : '';
       loadDetail(state, 'achievements');
     },
     onremove: remove,
@@ -790,19 +1002,24 @@
       class ActivityPage extends Page {
         oninit(vnode) {
           super.oninit(vnode);
-          app.setTitle(section === '任务' ? '活动' : '活动 · 成就');
+          app.setTitle(section === '成就' ? '活动 · 成就'
+            : !name && viewerId() && m.route.param('view') === 'bounties' ? '活动 · 悬赏' : '活动');
         }
 
         view() {
+          const bounties = !name && viewerId() && m.route.param('view') === 'bounties';
           return m('.ExtCommunity.ExtPage.ExtActivity.container', [
             m('header.ExtPage-header', [
-              m('.ExtPage-heading.ExtActivity-header', m('h1', '活动')),
+              m('.ExtPage-heading.ExtActivity-header', m('h1', { tabindex: -1 }, '活动')),
               choices('活动导航', [
-                ['任务', route(''), section === '任务'],
+                ['任务', route(''), section === '任务' && !bounties],
                 ['成就', route('.achievements'), section === '成就'],
+                ...(viewerId() ? [['悬赏', route('', { view: 'bounties' }), bounties]] : []),
               ], 'ExtPage-tabs'),
             ]),
-            m('.ExtActivity-body', m(panel, { key: JSON.stringify([viewerId(), m.route.get()]) })),
+            m('.ExtActivity-body', m(bounties ? window.ExtCommunity.BountyList : panel, {
+              key: JSON.stringify([viewerId(), m.route.get()]),
+            })),
           ]);
         }
       }

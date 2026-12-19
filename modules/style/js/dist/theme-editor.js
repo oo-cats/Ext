@@ -266,7 +266,7 @@ export class ThemeEditor {
 
   editImage(layer, part) {
     const page = this.page;
-    app.modal.show(window.ExtShowcases.ImagePicker, {
+    window.ExtAttachmentEditor.pickImage({
       title: '选择背景图片',
       upload: true,
       onpick: id => {

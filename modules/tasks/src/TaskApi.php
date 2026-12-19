@@ -11,6 +11,7 @@ use Laminas\Diactoros\Response\JsonResponse;
 use Local\Ext\Common\Api;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
+use Local\Ext\Common\Operations;
 use Local\Ext\Common\Tokens;
 use Local\Ext\Wallet\Ledger;
 
@@ -39,6 +40,13 @@ final class TaskApi extends Api
             [$items, $next] = $this->pendingClaims($actor, $query);
 
             return $this->response($items, meta: ['nextCursor' => $next, 'currencies' => $this->rewardCurrencies($items)]);
+        }
+        if ($action === 'claims' && $id === null) {
+            self::authorize($actor);
+            Input::fields($body, ['completionIds'], ['completionIds']);
+            $ids = Input::ids($body['completionIds'], 'completionIds', 20);
+
+            return $this->response($this->progress->claimPending($actor, $ids));
         }
         if ($action === 'check') {
             Input::fields($body, ['periodKey']);
@@ -82,10 +90,13 @@ final class TaskApi extends Api
             $snapshot = Input::decode($published->snapshot);
             $now = Progress::now();
             $achievement = $this->progress->views([$published], $actor, $mode, $subject, asOf: $now)[0];
+            if ($subject === null && $achievement['award'] !== null) {
+                $achievement['award']['rewards'] = $this->personalRewards($achievement);
+            }
             $batch = null;
             $availability = $achievement['availability'];
             if ($withProgress && $subject === null && !$actor->isGuest() && ($availability === 'open'
-                || ($availability === 'closed' && Progress::canRecheckHistory($snapshot['condition'])))) {
+                || ($availability === 'closed' && $this->registry->schedule($snapshot['condition'])['historical']))) {
                 [$period, $window] = TaskPeriod::at($snapshot, $now);
                 $batch = new ConditionBatch($actor, [(string) $actor->id], $id, $mode, [], $period, $window, $now,
                     formal: false, timeZone: $snapshot['timeZone']);
@@ -135,15 +146,24 @@ final class TaskApi extends Api
         $meta = [];
         $orderByPosition = $mode === 'award';
         if ($mode === 'award') {
-            $groups = (clone $list)->select('definitions.display_group')->distinct()
-                ->orderBy('definitions.display_group')->pluck('display_group')->all();
+            $totals = (clone $list)->select('definitions.display_group')->selectRaw('COUNT(*) AS total');
+            if (!$actor->isGuest()) {
+                $totals->leftJoin('ext_achievement_awards as held', static fn ($join) => $join
+                    ->on('held.achievement_id', '=', 'definitions.id')->where('held.user_id', $actor->id)
+                    ->where('held.status', 'awarded'));
+                $totals->selectRaw('COUNT('.$totals->getGrammar()->wrap('held.id').') AS earned_count');
+            }
+            $totals = $totals->groupBy('definitions.display_group')->orderBy('definitions.display_group')->get()->keyBy('display_group');
+            $groups = $totals->keys()->all();
             $group = isset($query['groupKey']) ? Input::typeKey($query['groupKey'])
                 : (in_array('general', $groups, true) ? 'general' : ($groups[0] ?? null));
             if ($group !== null) {
                 $list->where('definitions.display_group', $group);
                 $query['groupKey'] = $group;
             }
-            $meta += ['groups' => $groups, 'groupKey' => $group];
+            $counts = $totals->get($group);
+            $meta += ['groups' => $groups, 'groupKey' => $group, 'total' => (int) ($counts->total ?? 0),
+                'earned' => $actor->isGuest() ? null : (int) ($counts->earned_count ?? 0)];
             if (isset($query['awardState'])) {
                 self::authorize($actor);
                 $unearned = Input::option($query['awardState'], 'awardState', ['earned', 'unearned']) === 'unearned';
@@ -157,9 +177,21 @@ final class TaskApi extends Api
             $meta['groupKey'] = $group;
             $orderByPosition = true;
         }
+        $rank = null;
+        if ($mode === 'claim' && !$actor->isGuest()) {
+            $active = $this->db->table('ext_task_claims')->select('task_id')->distinct()
+                ->where('user_id', $actor->id)->where('period_ends_at', '>', str_replace(['T', 'Z'], [' ', ''], $now));
+            $list->leftJoinSub($active, 'paid', 'paid.task_id', '=', 'definitions.id');
+            $rank = 'IF('.$list->getGrammar()->wrap('paid.task_id').' IS NULL, 0, 4294967296)';
+        }
         if ($grouped) {
-            [$rows, $meta['groups']] = $this->taskGroupPreviews($list);
+            [$rows, $meta['groups']] = $this->taskGroupPreviews($list, $rank);
             $next = null;
+        } elseif ($rank !== null) {
+            // The high bit separates paid tasks without changing the configured unsigned position.
+            $position = $orderByPosition ? $list->getGrammar()->wrap('definitions.display_position') : '0';
+            $ordered = $this->db->query()->fromSub($list->selectRaw("$rank + $position AS task_order"), 'tasks');
+            [$rows, $next] = $this->tokens->page($ordered, $query, 'tasks-ranked:'.$actor->id, time: 'task_order');
         } else {
             [$rows, $next] = $this->tokens->page($list, $query, 'definitions:'.$mode.':'.$actor->id, column: 'definitions.id',
                 time: $orderByPosition ? 'display_position' : null);
@@ -175,7 +207,7 @@ final class TaskApi extends Api
         return $this->response($items, meta: $meta + ['nextCursor' => $next, 'currencies' => $this->rewardCurrencies([...$items, ...$pending])]);
     }
 
-    private function taskGroupPreviews(Builder $list): array
+    private function taskGroupPreviews(Builder $list, ?string $rank): array
     {
         $counts = (clone $list)->select('definitions.display_group')->selectRaw('COUNT(*) AS total')
             ->groupBy('definitions.display_group')->pluck('total', 'display_group')->all();
@@ -191,13 +223,14 @@ final class TaskApi extends Api
         $groupColumn = $grammar->wrap('definitions.display_group');
         $positionColumn = $grammar->wrap('definitions.display_position');
         $idColumn = $grammar->wrap('definitions.id');
+        $order = ($rank ? $rank.', ' : '').$positionColumn.', '.$idColumn;
 
         // Rank lightweight IDs before reading the published snapshots and member records.
         $ranked = (clone $list)->select('definitions.id')
-            ->selectRaw("ROW_NUMBER() OVER (PARTITION BY $groupColumn ORDER BY $positionColumn, $idColumn) AS group_row")
+            ->selectRaw("ROW_NUMBER() OVER (PARTITION BY $groupColumn ORDER BY $order) AS group_row")
             ->whereIn('definitions.display_group', $previewKeys);
         $ids = $this->db->query()->fromSub($ranked, 'ranked_tasks')->where('group_row', '<=', self::GROUP_PREVIEW_SIZE)->select('id');
-        $rows = $list->whereIn('definitions.id', $ids)->orderBy('definitions.display_position')->orderBy('definitions.id')->get();
+        $rows = $list->whereIn('definitions.id', $ids)->orderByRaw($order)->get();
         $previewed = array_fill_keys($previewKeys, true);
         $groups = array_map(static fn (string $key): array => [
             'key' => $key, 'hasMore' => !isset($previewed[$key]) || $counts[$key] > self::GROUP_PREVIEW_SIZE,
@@ -213,44 +246,58 @@ final class TaskApi extends Api
 
     private function pendingClaims(User $actor, array $query): array
     {
-        $grammar = $this->db->getQueryGrammar();
-        $terms = $grammar->wrap('revisions.definition');
-        $window = $grammar->wrap('completions.fact_window');
-        $until = "STR_TO_DATE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT($window, '$.until')), 'null'), '%Y-%m-%dT%H:%i:%sZ')";
-        $grace = "CAST(JSON_UNQUOTE(JSON_EXTRACT($terms, '$.claimGraceSeconds')) AS UNSIGNED)";
-        $now = Progress::now();
         $pending = $this->db->table('ext_task_completions as completions')
-            ->join('ext_task_definitions as definitions', 'definitions.id', '=', 'completions.task_id')
+            ->where('completions.user_id', $actor->id)
+            ->where('completions.pending_until', '>', str_replace(['T', 'Z'], [' ', ''], Progress::now()))
             ->join('ext_task_revisions as revisions', static fn ($join) => $join
                 ->on('revisions.definition_id', '=', 'completions.task_id')->on('revisions.revision', '=', 'completions.definition_revision'))
-            ->leftJoin('ext_task_claims as claims', static fn ($join) => $join
-                ->on('claims.user_id', '=', 'completions.user_id')->on('claims.task_id', '=', 'completions.task_id')
-                ->on('claims.period_key', '=', 'completions.period_key'))
-            ->where('completions.user_id', $actor->id)->where('definitions.mode', 'claim')->whereNull('claims.id')
-            ->whereRaw("JSON_LENGTH($terms, '$.rewards') > 0")
             ->select('completions.id', 'completions.task_id', 'completions.period_key', 'completions.definition_revision',
-                'completions.fact_window', 'revisions.definition')
-            ->selectRaw("COALESCE(DATE_ADD($until, INTERVAL $grace SECOND), '9999-12-31 23:59:59') AS deadline_sort");
-        $pending = $this->db->query()->fromSub($pending, 'pending')
-            ->where('deadline_sort', '>', gmdate('Y-m-d H:i:s', strtotime($now)));
-        [$rows, $next] = $this->tokens->page($pending, $query, 'pending-claims:'.$actor->id, time: 'deadline_sort');
+                'completions.pending_until', 'revisions.definition');
+        [$rows, $next] = $this->tokens->page($pending, $query, 'pending-claims:'.$actor->id,
+            column: 'completions.id', time: 'pending_until');
         $items = [];
         foreach ($rows as $row) {
             $definition = Input::decode($row->definition);
             $items[] = ['id' => (string) $row->id, 'taskId' => (string) $row->task_id, 'title' => $definition['title'],
                 'periodKey' => $row->period_key, 'definitionRevision' => (int) $row->definition_revision,
-                'timeZone' => $definition['timeZone'], 'claimUntil' => TaskPeriod::deadline($definition, Input::decode($row->fact_window)),
+                'timeZone' => $definition['timeZone'], 'claimUntil' => $row->pending_until === '9999-12-31 23:59:59' ? null : Input::iso($row->pending_until),
                 'rewards' => $this->definitions->rewardLabels($definition['rewards'])];
         }
 
         return [$items, $next];
     }
 
+    private function personalRewards(array $item): array
+    {
+        $award = $item['award'];
+        if ($award['rewardStatus'] !== 'paid') {
+            if ($item['definitionRevision'] === $award['definitionRevision']) {
+                return $item['rewards'];
+            }
+            $original = $this->definitions->revision($item['id'], $award['definitionRevision']);
+            return $this->definitions->rewardLabels(Input::decode($original->definition)['rewards']);
+        }
+
+        $rewards = [];
+        foreach ($this->db->table('ext_achievement_rewards')->where('award_id', $award['id'])
+            ->orderBy('item_no')->get(['type_key', 'receipt']) as $row) {
+            $receipt = Input::decode($row->receipt);
+            $fields = match ($row->type_key) {
+                'currency.credit' => ['currencyId', 'amount', 'transactionId'],
+                'shop.entitlement' => ['productId', 'label', 'entitlementId', 'startsAt', 'expiresAt'],
+                default => ['label'],
+            };
+            $rewards[] = ['typeKey' => $row->type_key] + array_intersect_key($receipt, array_flip($fields));
+        }
+
+        return $rewards;
+    }
+
     private function rewardCurrencies(array $items): object
     {
         $currencyIds = [];
         foreach ($items as $item) {
-            foreach ($item['rewards'] as $reward) {
+            foreach ([...$item['rewards'], ...($item['award']['rewards'] ?? [])] as $reward) {
                 $currencyIds[] = $reward['currencyId'] ?? null;
             }
         }
@@ -296,6 +343,25 @@ final class TaskApi extends Api
 
             return $this->response(['id' => $id]);
         }
+        if ($action === 'rechecks' && $method === 'GET') {
+            Input::fields($query, ['cursor', 'limit', 'userId']);
+            $definition = $this->definitions->definition($id);
+            $awardRevision = $definition->mode === 'award' ? (int) $definition->published_revision : null;
+            $visible = User::query()->whereVisibleTo($actor)->select('users.id');
+            if (isset($query['userId'])) {
+                $visible->whereKey(Input::id($query['userId'], 'userId'));
+            }
+            $rows = $this->db->table('ext_task_rechecks')->where('definition_id', $id)->where('state', 'blocked')
+                ->whereIn('user_id', $visible)->select(['id', 'user_id', 'period_key', 'definition_revision', 'last_error']);
+            [$items, $next] = $this->tokens->page($rows, $query, 'task-rechecks:'.$id.':'.$actor->id, descending: true);
+            $names = User::query()->whereKey($items->pluck('user_id')->all())->pluck('username', 'id');
+
+            return $this->response($items->map(static fn ($job) => ['id' => (string) $job->id, 'subjectId' => (string) $job->user_id,
+                'username' => $names->get($job->user_id), 'periodKey' => $job->period_key,
+                'definitionRevision' => (int) $job->definition_revision, 'reasonCode' => $job->last_error,
+                'supersededByRevision' => $awardRevision !== null && $awardRevision > (int) $job->definition_revision ? $awardRevision : null,
+            ])->all(), meta: ['nextCursor' => $next]);
+        }
         if ($action === 'rechecks') {
             Input::fields($body, ['subjectId', 'periodKey', 'definitionRevision'], ['subjectId', 'definitionRevision']);
             $subject = Input::id($body['subjectId'], 'subjectId');
@@ -306,22 +372,32 @@ final class TaskApi extends Api
             $period = $definition->mode === 'award' ? 'lifetime' : Input::text($body['periodKey'] ?? '', 'periodKey', 32);
             TaskPeriod::validateKey($period);
             $revision = Input::integer($body['definitionRevision'], 'definitionRevision');
-            $effective = $this->definitions->published($id, $definition->mode, period: $definition->mode === 'claim' ? $period : null);
-            if (!$definition->enabled || $revision !== (int) $effective->published_revision) {
-                throw new ApiError('definition_changed');
-            }
+            $queued = $this->db->transaction(function () use ($actor, $id, $definition, $subject, $period, $revision): array {
+                $effective = $this->definitions->published($id, $definition->mode, true, $definition->mode === 'claim' ? $period : null);
+                if (!$effective->enabled || $revision !== (int) $effective->published_revision) {
+                    $superseded = $definition->mode === 'award' && $revision < (int) $effective->published_revision;
+                    throw new ApiError('definition_changed', meta: $superseded ? ['supersededByRevision' => (int) $effective->published_revision] : []);
+                }
+                TaskPeriod::byKey(Input::decode($effective->snapshot), $period, Progress::now());
+                $queued = $this->rechecks->enqueue($id, $subject, $period, $revision);
+                Operations::record($this->db, $actor, 'tasks.manage', 'task.recheck', 'task', $id, 'success', $subject, $period);
 
-            return $this->response($this->rechecks->enqueue($id, $subject, $period, $revision), 202);
+                return $queued;
+            }, 3);
+
+            return $this->response($queued, 202);
         }
         if ($action === 'capabilities') {
             return $this->response(['conditions' => $this->registry->definitions('conditions'), 'rewards' => $this->registry->definitions('rewards')],
-                meta: ['currencies' => $this->ledger->pricingCurrencies(), 'canManageTaskGroups' => $actor->isAdmin()]);
+                meta: ['currencies' => $this->ledger->pricingCurrencies(), 'canManageTaskGroups' => $actor->isAdmin(), 'canViewHistory' => $actor->isAdmin()]);
         }
         if ($action === 'publications') {
             Input::fields($body, ['draftRevision'], ['draftRevision']);
             [$publication, $created, $canArchive] = $this->definitions->publish($actor, $id, Input::integer($body['draftRevision'], 'draftRevision'));
 
-            return $this->response($publication, $created ? 201 : 200, meta: ['canArchive' => $canArchive]);
+            return $this->response($publication, $created ? 201 : 200, meta: [
+                'canArchive' => $canArchive, 'currentRevision' => $this->definitions->currentRevision($publication),
+            ]);
         }
         if ($action === 'checks') {
             Input::fields($body, ['draftRevision', 'subjectId'], ['draftRevision', 'subjectId']);

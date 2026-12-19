@@ -12,15 +12,46 @@ use Illuminate\Support\Str;
 use Local\Ext\Common\Api;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
+use Local\Ext\Common\RestorableDraft;
+use Local\Ext\Common\RevisionHistory;
+use Local\Ext\Common\RevisionPreview;
 use Local\Ext\Invitations\GraduatedCount;
 use Local\Ext\Lua\V2\Json;
 
-final readonly class TaskDefinitions
+final readonly class TaskDefinitions implements RestorableDraft, RevisionPreview
 {
     public const TASK_GROUPS_SETTING = 'local-ext.task_groups';
 
     public function __construct(private ConnectionInterface $db, private Registry $registry, private SettingsRepositoryInterface $settings,
-        private Dependencies $dependencies, private PinnedPolicy $policies) {}
+        private Dependencies $dependencies, private PinnedPolicy $policies, private RevisionHistory $history) {}
+
+    public function previewRevision(User $actor, string $subject, array $snapshot): array
+    {
+        Api::authorize($actor, 'tasks.manage');
+
+        return $this->publication($this->revision($subject, $snapshot['revision']));
+    }
+
+    public function restoreState(User $actor, string $subject, array $snapshot, bool $lock): array
+    {
+        Api::authorize($actor, 'tasks.manage');
+        if ($lock) {
+            $this->dependencies->lock();
+        }
+        $row = $this->definition($subject, $lock);
+        if ($row->archived_at !== null) {
+            throw new ApiError('task_definition_archived', 409);
+        }
+        return ['draftRevision' => (int) $row->draft_revision];
+    }
+
+    public function restoreDraft(User $actor, string $subject, array $snapshot, array $expected): int
+    {
+        $record = $this->revision($subject, $snapshot['revision']);
+        $result = $this->saveDraft($actor, ['expectedDraftRevision' => $expected['draftRevision'],
+            'draft' => Input::decode($record->definition)], $subject, replace: true);
+        return $result['draftRevision'];
+    }
 
     public function taskGroups(): array
     {
@@ -116,6 +147,7 @@ final readonly class TaskDefinitions
             $summary['draft'] = self::document($draft);
             $summary['publication'] = $row->published_revision === null ? null : $this->publication(
                 $this->revision((string) $row->id, (int) $row->published_revision));
+            $summary['currentRevision'] = $this->currentRevision($summary['publication']);
             $summary['termsLocked'] = $summary['publication']['termsLocked'] ?? false;
             $summary['canArchive'] = $summary['state'] !== 'archived' && $this->canArchive($row);
             $references = self::definitionReferences($draft);
@@ -179,11 +211,11 @@ final readonly class TaskDefinitions
             ?? throw new ApiError('definition_not_found', 404);
     }
 
-    public function saveDraft(User $actor, array $input, ?string $id): array
+    public function saveDraft(User $actor, array $input, ?string $id, bool $replace = false): array
     {
         Api::authorize($actor, 'tasks.manage');
 
-        return $this->db->transaction(function () use ($actor, $input, $id): array {
+        return $this->db->transaction(function () use ($actor, $input, $id, $replace): array {
             if ($id === null || isset($input['draft'])) {
                 $this->dependencies->lock();
             }
@@ -196,7 +228,8 @@ final readonly class TaskDefinitions
             if ($old) {
                 $draft = Input::decode($old->draft);
                 if (array_key_exists('draft', $input)) {
-                    $draft = $this->normalize(array_replace($draft, Input::object($input['draft'], 'draft')));
+                    $source = Input::object($input['draft'], 'draft');
+                    $draft = $this->normalize($replace ? $source : array_replace($draft, $source));
                 }
                 $this->stable($old, $draft);
             } else {
@@ -212,11 +245,12 @@ final readonly class TaskDefinitions
             $table = $this->db->table('ext_task_definitions');
             if ($old) {
                 $table->where('id', $id)->update($values);
-                if (!$old->enabled && $enabled && $old->mode === 'award' && $old->published_revision !== null) {
+                if (!$old->enabled && $enabled && $old->published_revision !== null) {
                     $published = $this->revision($id, (int) $old->published_revision);
-                    if (Input::decode($published->definition)['autoEvaluate'] ?? false) {
+                    $active = Input::decode($published->definition);
+                    if ($active['mode'] === 'claim' || $active['autoEvaluate']) {
                         $this->db->table('ext_achievement_scans')->updateOrInsert(['achievement_id' => $id], [
-                            'definition_revision' => $old->published_revision, 'after_user_id' => 0, 'due_at' => gmdate('Y-m-d H:i:s'),
+                            'definition_revision' => $old->published_revision, 'after_user_id' => 0, 'scan_period' => null, 'next_due_at' => null, 'due_at' => gmdate('Y-m-d H:i:s'),
                         ]);
                     }
                 }
@@ -245,20 +279,23 @@ final readonly class TaskDefinitions
                 throw new ApiError('task_definition_archived', 409);
             }
             $draft = $this->normalize(Input::decode($row->draft));
-            $this->stable($row, $draft);
-            foreach ($draft['rewards'] as $binding) {
+            foreach ($draft['rewards'] as $index => $binding) {
                 $provider = $this->registry->require('rewards', $binding['typeKey'], $binding['typeVersion'])['provider'];
                 $provider->authorizeFunding($actor, (array) $binding['params'], $draft['fundingAccountId']);
+                if ($provider instanceof SnapshotReward) {
+                    $draft['rewards'][$index]['params'] = (object) $provider->snapshot((array) $binding['params']);
+                }
             }
+            $this->stable($row, $draft);
             $snapshot = $key + ['definition' => Input::json(self::document($draft)), 'published_at' => gmdate('Y-m-d H:i:s'), 'publisher_id' => $actor->id];
-            if (isset($draft['participation'])) {
+            if ($draft['mode'] === 'claim') {
                 $now = Input::iso($snapshot['published_at']);
                 $effective = $draft['startsAt'] !== null && $draft['startsAt'] > $now ? $draft['startsAt'] : $now;
                 $active = $row->published_revision === null ? null : $this->published($id, 'claim', now: $now);
                 $visibleAt = $now;
                 if ($active && $draft['period'] !== 'lifetime') {
                     $previous = Input::decode($active->snapshot);
-                    $openPeriod = !isset($previous['participation']) || $previous['startsAt'] === null || $previous['startsAt'] <= $now;
+                    $openPeriod = $previous['startsAt'] === null || $previous['startsAt'] <= $now;
                     if ($openPeriod) {
                         $effective = max($effective, TaskPeriod::utc(TaskPeriod::at($draft, $now)[3]));
                         $visibleAt = $effective;
@@ -267,19 +304,18 @@ final readonly class TaskDefinitions
                 $snapshot['effective_period_key'] = TaskPeriod::at($draft, $effective)[0];
                 $snapshot['effective_at'] = str_replace(['T', 'Z'], [' ', ''], $visibleAt);
             }
-            $this->dependencies->publish($actor, $id, $revision, $draft);
+            $this->dependencies->publish($actor, $id, $revision, $draft, $snapshot['effective_at'] ?? $snapshot['published_at']);
             if ($draft['condition']['typeKey'] === 'lua.policy' && $draft['condition']['typeVersion'] === 2) {
-                if ($draft['mode'] === 'claim' && !isset($draft['participation'])) {
-                    Input::bad('participation');
-                }
                 $snapshot['policy_snapshot'] = Input::json($this->policies->snapshot($id, $draft['mode'], (array) $draft['condition']['params']));
             }
             $this->db->table('ext_task_revisions')->insert($snapshot);
-            $this->db->table('ext_task_definitions')->where('id', $id)->update(['published_revision' => $revision,
+            $this->history->publish($draft['mode'] === 'award' ? 'achievement.definition' : 'task.definition',
+                $id, ['revision' => $revision], (int) $actor->id, $snapshot['published_at']);
+            $this->db->table('ext_task_definitions')->where('id', $id)->update(['published_revision' => $revision, 'draft' => $snapshot['definition'],
                 'display_group' => $draft['display']['groupKey'] ?? 'general', 'display_position' => $draft['display']['position'] ?? 0]);
-            if ($draft['mode'] === 'award' && $draft['autoEvaluate']) {
+            if ($draft['mode'] === 'claim' || $draft['autoEvaluate']) {
                 $this->db->table('ext_achievement_scans')->updateOrInsert(['achievement_id' => $id], [
-                    'definition_revision' => $revision, 'after_user_id' => 0, 'due_at' => gmdate('Y-m-d H:i:s'),
+                    'definition_revision' => $revision, 'after_user_id' => 0, 'scan_period' => null, 'next_due_at' => null, 'due_at' => gmdate('Y-m-d H:i:s'),
                 ]);
             } else {
                 $this->db->table('ext_achievement_scans')->where('achievement_id', $id)->delete();
@@ -405,14 +441,14 @@ final readonly class TaskDefinitions
             if ($draft['period'] !== $published['period'] || $draft['timeZone'] !== $published['timeZone']) {
                 throw new ApiError('period_locked');
             }
-            if (isset($published['participation']) && ($draft['participation'] ?? null) !== $published['participation']) {
+            if ($draft['mode'] === 'claim' && $draft['participation'] !== $published['participation']) {
                 throw new ApiError('participation_locked');
             }
-            if ($draft['period'] === 'lifetime' && isset($draft['participation'])) {
+            if ($draft['period'] === 'lifetime' && $draft['mode'] === 'claim') {
                 $terms = array_flip(['participation', 'condition', 'startsAt', 'endsAt', 'rewards', 'fundingAccountId', 'claimGraceSeconds']);
                 $proposed = Input::decode(Input::json(array_intersect_key($draft, $terms)));
-                if (!isset($published['participation']) || (self::termsLocked($published)
-                    && Json::digest($proposed) !== Json::digest(array_intersect_key($published, $terms)))) {
+                if (self::termsLocked($published)
+                    && Json::digest($proposed) !== Json::digest(array_intersect_key($published, $terms))) {
                     throw new ApiError('task_terms_locked');
                 }
             }
@@ -421,7 +457,7 @@ final readonly class TaskDefinitions
 
     private static function termsLocked(array $published): bool
     {
-        return ($published['period'] ?? null) === 'lifetime' && isset($published['participation'])
+        return $published['period'] === 'lifetime' && $published['mode'] === 'claim'
             && ($published['startsAt'] === null || $published['startsAt'] <= Progress::now());
     }
 
@@ -444,14 +480,13 @@ final readonly class TaskDefinitions
             Input::bad('autoEvaluate');
         }
         $participation = [];
-        if (isset($draft['participation'])) {
-            if ($mode !== 'claim') {
-                Input::bad('participation');
-            }
-            $participation = ['participation' => Input::option($draft['participation'], 'participation', ['automatic', 'opt_in']),
-                'claimGraceSeconds' => Input::integer($draft['claimGraceSeconds'] ?? 0, 'claimGraceSeconds', 0)];
-        } elseif (isset($draft['claimGraceSeconds'])) {
-            Input::bad('claimGraceSeconds');
+        if ($mode === 'claim') {
+            $participation = [
+                'participation' => Input::option($draft['participation'] ?? 'automatic', 'participation', ['automatic', 'opt_in']),
+                'claimGraceSeconds' => Input::integer($draft['claimGraceSeconds'] ?? 0, 'claimGraceSeconds', 0),
+            ];
+        } elseif (isset($draft['participation']) || isset($draft['claimGraceSeconds'])) {
+            Input::bad('participation');
         }
         $funding = $draft['fundingAccountId'] ?? null;
         if ($funding !== null && !User::query()->whereKey(Input::id($funding, 'fundingAccountId'))->exists()) {
@@ -494,14 +529,25 @@ final readonly class TaskDefinitions
         return $draft;
     }
 
+    public function currentRevision(?array $publication): ?int
+    {
+        if ($publication === null || $publication['effectiveAt'] <= Progress::now()) {
+            return $publication['definitionRevision'] ?? null;
+        }
+
+        return (int) $this->published($publication['definitionId'], 'claim')->published_revision;
+    }
+
     private function publication(object $row): array
     {
         $definition = Input::decode($row->definition);
 
         return ['definitionId' => (string) $row->definition_id, 'definitionRevision' => (int) $row->revision,
-            'publishedAt' => Input::iso($row->published_at), 'effectivePeriodKey' => $row->effective_period_key ?? null,
+            'publishedAt' => Input::iso($row->published_at),
+            'effectiveAt' => Input::iso($row->effective_at ?? $row->published_at),
+            'effectivePeriodKey' => $row->effective_period_key ?? null,
             'definition' => self::document($definition), 'termsLocked' => self::termsLocked($definition),
-            'policy' => $row->policy_snapshot === null ? null : array_intersect_key(Input::decode($row->policy_snapshot),
+            'policy' => !isset($row->policy_snapshot) ? null : array_intersect_key(Input::decode($row->policy_snapshot),
                 array_flip(['binding', 'script', 'version', 'source_digest']))];
     }
 }

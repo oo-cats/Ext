@@ -62,6 +62,7 @@ final readonly class Danmaku
             $this->boards->table('danmaku')->insert(['period_id' => $periodId, 'seq' => $seq, 'author_id' => $actor->id,
                 'request_id' => $requestId, 'text' => $text, 'sent_at' => $now, 'shuffle_key' => random_int(0, PHP_INT_MAX)]);
             $this->boards->table('periods')->where('id', $periodId)->update(['last_danmaku_seq' => $seq]);
+            $this->boards->factsChanged($board, [(int) $actor->id]);
             return self::receipt($periodId, (string) $seq, $now);
         }, 3);
     }
@@ -148,7 +149,7 @@ final readonly class Danmaku
                 ++$revision;
                 $this->boards->table('periods')->where('id', $periodId)->update(['danmaku_visibility_revision' => $revision]);
                 $change = ['seq' => $seq, 'visible' => $visible];
-                if ($period->closed_at === null && (string) $board->current_period_id === $periodId && $row->author_id !== null) {
+                if ($row->author_id !== null) {
                     $this->boards->factsChanged($board, [(int) $row->author_id]);
                 }
             }
