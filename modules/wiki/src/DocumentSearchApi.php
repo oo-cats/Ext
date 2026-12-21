@@ -15,6 +15,7 @@ use Local\Ext\Common\Input;
 use Local\Ext\Common\Tokens;
 use Local\Ext\Posts\Documents\DocumentLinks;
 use Local\Ext\Wiki\Export\Editions;
+use Local\Ext\Wiki\Export\ReaderIndex;
 
 final class DocumentSearchApi extends Api
 {
@@ -63,11 +64,13 @@ final class DocumentSearchApi extends Api
             ->select('id', 'entry_id', 'target')
             ->selectRaw('SUBSTRING(body, GREATEST(1, CAST(LOCATE(?, body) AS SIGNED) - 35), 160) AS snippet', [$query['q']]);
         [$results, $cursor] = $this->tokens->page($rows, $query, 'wiki-edition-search:'.($actor->id ?? 0));
+        $credits = ReaderIndex::replyCredits($this->db, $id, $results);
         $items = [];
         foreach ($results as $row) {
             if (!isset($titles[$row->entry_id])) continue;
             $items[] = ['id' => (string) $row->id, 'entryId' => (string) $row->entry_id,
-                'title' => $titles[$row->entry_id], 'anchor' => $row->target, 'snippet' => $row->snippet];
+                'title' => $titles[$row->entry_id], 'anchor' => $row->target, 'snippet' => $row->snippet,
+                'replyCredit' => $credits[$row->target] ?? null];
         }
         return $this->response($items, meta: ['nextCursor' => $cursor, 'edition' => [
             'id' => $edition->id, 'number' => (int) $edition->number, 'title' => $edition->title,

@@ -118,12 +118,11 @@ final readonly class PublicationWorker
         $manifest['title'] = $selection['title'];
         $manifest['issue'] = ['period' => substr($row->issue_date ?? '', 0, 7), 'label' => $row->label,
             'revision' => $row->last_number + 1];
-        $row->schedule = Input::json($s + ['scope' => $basis['scope']]);
+        $row->schedule = Input::json($s + ['scope' => $basis['scope'], 'approvedContent' => $basis['approvedContent']]);
         $row->cutoff_at = $span['cutoff_at'];
         $row->release_at = $span['release_at'];
         $row->plan_generation = $plan->generation;
-        $row->automatic = $s['approval'] === 'auto' && ($s['follow']
-            || ($basis['review'] ?? []) == PublicationContent::basis($manifest)['review']);
+        $row->automatic = $s['approval'] === 'auto';
         // Reusing an approved revision never replaces a newer working draft.
         return $this->publication->stage($actor, $row, $manifest, $selection['cover'] ?? null,
             bin2hex(random_bytes(16)), null, $plan);

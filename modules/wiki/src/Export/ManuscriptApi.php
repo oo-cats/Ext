@@ -79,6 +79,10 @@ final class ManuscriptApi extends Api
         $id = $this->manuscripts->parent($mid);
         $access = $this->grants->requireDraft($actor,$id);
         if ($method === 'GET') {
+            if (isset($route['discussion'])) {
+                $discussion = (int) Input::id($route['discussion'], 'discussion');
+                return $this->response($this->selections->replies($actor, $id, $mid, $discussion, $query));
+            }
             if (isset($route['proof'])) {
                 $entry = isset($query['entry']) ? (int)Input::id($query['entry'],'entry') : null;
                 return $this->response($this->publication->sample($actor,$id,$mid,$route['proof'],$entry));

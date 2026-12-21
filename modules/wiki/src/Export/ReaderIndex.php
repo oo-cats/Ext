@@ -14,6 +14,21 @@ use Local\Ext\Common\ApiError;
 /** Search and attribution use the published, sanitized HTML, never the mutable forum body. */
 final class ReaderIndex
 {
+    /** One frozen credit block per selected reply, shared by search and private corrections. */
+    public static function replyCredits(ConnectionInterface $db, string $edition, iterable $rows): array
+    {
+        $targets = $entries = [];
+        foreach ($rows as $row) {
+            if (!preg_match('/^doc-(\d+)-reply-\d+/', $row->target, $match)) continue;
+            $targets[$row->target] = $match[0];
+            $entries[(int) $match[1]] = true;
+        }
+        if (!$targets) return [];
+        $credits = $db->table('ext_wiki_read_blocks')->where('edition_id', $edition)
+            ->whereIntegerInRaw('entry_id', array_keys($entries))->whereIn('target', array_unique($targets))->pluck('body', 'target');
+        return array_map(static fn ($target) => $credits[$target] ?? null, $targets);
+    }
+
     public static function store(ConnectionInterface $db, array $pages, array $outline): void
     {
         $byId = array_column($pages, null, 'discussion_id');
@@ -28,20 +43,21 @@ final class ReaderIndex
                 $doc->loadHTML('<html><head><meta charset="utf-8"></head><body>'.$page['html'].'</body></html>',
                     LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
                 $xpath = new DOMXPath($doc);
-                // Keep the same top-level ordinal as root.children in editions.js.
-                foreach ($xpath->query('//body/*') as $i => $node) {
-                    $id = $node->getAttribute('id') ?: $prefix.'-b-'.($i + 1);
+                // Use the renderer's source-local targets. Editorial copy takes no paragraph numbers.
+                foreach ($xpath->query('//body/*') as $node) {
                     $parts = [];
-                    self::collect($node, $id, $parts);
+                    self::collect($node, '', $parts);
+                    unset($parts['']);
                     foreach ($parts as $target => $text) {
                         $blocks[] = $base + ['target' => $target, 'body' => self::plain($text)];
                         if (count($blocks) >= 100) self::flush($db, 'ext_wiki_read_blocks', $blocks);
                     }
                 }
-                foreach ($xpath->query('//body//a[starts-with(@href,"#doc-")]') as $order => $link) {
-                    if (!preg_match('/^#(doc-(\d+)(?:-[\w-]+)?)$/D', $link->getAttribute('href'), $match)
+                foreach ($xpath->query('//body//a[@id]') as $link) {
+                    if (!preg_match('/^'.$prefix.'-r-(\d+)$/D', $link->getAttribute('id'), $position)
+                        || !preg_match('/^#(doc-(\d+)(?:-[\w-]+)?)$/D', $link->getAttribute('href'), $match)
                         || !isset($byId[$match[2]]) || $xpath->query('ancestor::*[@class="ExtEdition-generated"]', $link)->length) continue;
-                    $links[] = $base + ['ordinal' => $order + 1, 'target_entry' => $match[2], 'target' => $match[1],
+                    $links[] = $base + ['ordinal' => (int) $position[1], 'target_entry' => $match[2], 'target' => $match[1],
                         'context' => self::context($link)];
                     if (count($links) >= 100) self::flush($db, 'ext_wiki_read_links', $links);
                 }
@@ -54,7 +70,7 @@ final class ReaderIndex
     /** Assign every text run to its nearest target. A signed paragraph inside a block is indexed only once. */
     private static function collect(DOMElement $node, string $target, array &$parts): void
     {
-        $target = $node->getAttribute('id') ?: $target;
+        if ($node->tagName !== 'a') $target = $node->getAttribute('id') ?: $target;
         $parts[$target] ??= '';
         if ($node->tagName === 'img') $parts[$target] .= ' '.$node->getAttribute('alt').' ';
         foreach ($node->childNodes as $child) {

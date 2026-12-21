@@ -72,9 +72,12 @@ final readonly class PublicationPlans
         $guest = new Guest();
         $sample['guest'] = !$ids ? null : $guest->can('viewForum')
             && ExportPlan::documents($guest)->whereIntegerInRaw('discussions.id', $ids)->count() === count($ids);
-        if ($reuse && $ids && $s['approval'] === 'auto' && !$s['follow']) {
-            $manifest = $this->snapshot($actor, $sample['selection'], $basis['template']);
-            $basis['review'] = PublicationContent::basis($manifest)['review'];
+        $basis['approvedContent'] = ['review' => [], 'replies' => []];
+        $selectedReplies = array_column($sample['selection']['chapters'], 'replies');
+        if ($ids && ($selectedReplies || ($reuse && $s['approval'] === 'auto' && !$s['follow']))) {
+            $template = $s['bindCurrent'] ? Input::decode($row->template) : $basis['template'];
+            $manifest = $this->snapshot($actor, $sample['selection'], $template);
+            $basis['approvedContent'] = PublicationContent::basis($manifest);
             $sample['guest'] = (bool) $this->jobs->permitted($guest, [ExportJobs::scope($manifest)]);
         }
         $sample['signature'] = hash('sha256', Input::json([$id, $revision, $s, $basis]));
@@ -186,7 +189,10 @@ final readonly class PublicationPlans
         if (!$existing) {
             $options = $span + [
                 'slot_key' => $date, 'issue_date' => $date, 'publisher_id' => $publisher->id,
-                'schedule' => Input::json($s + ['scope' => $bind ? $basis['firstScope'] : $basis['scope']]),
+                'schedule' => Input::json($s + [
+                    'scope' => $bind ? $basis['firstScope'] : $basis['scope'],
+                    'approvedContent' => $bind ? $basis['approvedContent'] : ['review' => [], 'replies' => []],
+                ]),
                 'plan_generation' => $plan->generation, 'automatic' => $s['approval'] === 'auto',
                 'available_at' => $span['cutoff_at'],
             ];

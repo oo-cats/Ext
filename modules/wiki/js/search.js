@@ -214,6 +214,7 @@
                   onclick: () => { this.entryId = hit.entryId; this.submit(); },
                 }, '仅搜此篇'),
               ]),
+              hit.replyCredit && hit.replyCredit !== hit.snippet && m('small.ExtEditions-meta', hit.replyCredit),
               hit.anchor && hit.title !== hit.snippet && m('p', link(href, highlight(hit.snippet, page.term))),
             ]);
           })),

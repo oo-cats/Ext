@@ -65,7 +65,16 @@ final readonly class ExportJobs
 
     public static function scope(array $manifest): array
     {
-        return ['ids' => array_keys($manifest['pages'] + $manifest['titles']), 'tags' => $manifest['scopeTags'],
+        $firstPosts = $replies = [];
+        foreach ($manifest['pages'] as $discussion => $page) {
+            $firstPosts[$discussion] = $page['post'];
+            foreach ($page['replies'] as $reply) {
+                if (isset($replies[$reply['post']])) throw new ApiError('export_access_changed', 403);
+                $replies[$reply['post']] = $discussion;
+            }
+        }
+        return compact('firstPosts', 'replies') + [
+            'ids' => array_keys($manifest['pages'] + $manifest['titles']), 'tags' => $manifest['scopeTags'],
             'authors' => $manifest['authors'] ?? [], 'cover'=>$manifest['cover']['image'] ?? null, 'assets' => $manifest['assets']];
     }
 
@@ -73,19 +82,35 @@ final readonly class ExportJobs
     public function permitted(User $actor, array $scopes): array
     {
         if (!$scopes || !$actor->can('viewForum')) return [];
+        $scopes = array_filter($scopes, static fn ($scope) => !empty($scope['firstPosts']) && isset($scope['replies']));
+        if (!$scopes) return [];
         $collect = static fn ($key) => array_unique(array_merge(...array_column($scopes, $key)));
-        $ids = [];
+        $ids = $posts = $replyIds = [];
         foreach (array_chunk($collect('ids'), 2000) as $batch) {
-            foreach (ExportPlan::documents($actor)->whereIntegerInRaw('discussions.id', $batch)->pluck('discussions.id') as $id) $ids[$id] = true;
+            $ids += ExportPlan::documents($actor)->whereIntegerInRaw('discussions.id', $batch)
+                ->pluck('discussions.first_post_id', 'discussions.id')->all();
+        }
+        foreach ($scopes as $scope) $replyIds += $scope['replies'];
+        foreach (array_chunk(array_keys($replyIds), 2000) as $batch) {
+            $posts += PostSources::visible($actor)->whereIntegerInRaw('posts.id', $batch)
+                ->pluck('posts.discussion_id', 'posts.id')->all();
         }
         $tags = $collect('tags');
         if ($tags) $tags = Tag::query()->whereVisibleTo($actor)->whereIntegerInRaw('tags.id', $tags)->pluck('tags.id')->all();
         $authors = $collect('authors');
-        if ($authors) $authors = $this->db->table('users')->whereIntegerInRaw('id', $authors)->pluck('id')->all();
+        if ($authors) $authors = User::query()->whereVisibleTo($actor)->whereIntegerInRaw('users.id', $authors)->pluck('users.id')->all();
         $files = $this->assets($actor, array_keys(array_replace(...array_column($scopes, 'assets'))), true);
         $visible = ['ids' => $ids, 'tags' => array_flip($tags), 'authors' => array_flip($authors)];
         $accepted = $this->covers->permitted(array_filter(array_column($scopes,'cover')));
-        return array_filter($scopes, static function ($scope) use ($visible, $files, $accepted) {
+        return array_filter($scopes, static function ($scope) use ($visible, $files, $accepted, $posts) {
+            // The same post may occur in several editions on either side of a move.
+            foreach ($scope['firstPosts'] as $discussion => $first) {
+                if (($visible['ids'][$discussion] ?? null) !== $first) return false;
+            }
+            foreach ($scope['replies'] as $post => $discussion) {
+                if (!isset($scope['firstPosts'][$discussion]) || $scope['firstPosts'][$discussion] === $post
+                    || ($posts[$post] ?? null) !== $discussion) return false;
+            }
             if (!empty($scope['cover']) && !isset($accepted[$scope['cover']['assetId']])) return false;
             foreach ($visible as $kind => $set) {
                 foreach ($scope[$kind] as $id) if (!isset($set[$id])) return false;
@@ -97,16 +122,21 @@ final readonly class ExportJobs
         });
     }
 
-    public function freeze(User $actor, array $request, array &$excluded = []): array
+    public function freeze(User $actor, array $request, array $baseline = [], array $refreshPostIds = []): array
     {
-        $manifest = $this->plans->freeze($actor, $request, $excluded);
+        $manifest = $this->plans->freeze($actor, $request, $baseline, $refreshPostIds);
         $manifest['assets'] = $this->assets($actor, $manifest['assetIds']);
         unset($manifest['assetIds']);
+        foreach ($manifest['retainedAssets'] as $file => $_) {
+            if (!isset($baseline['assets'][$file]) || ($manifest['assets'][$file] ?? null) !== $baseline['assets'][$file]) {
+                throw new ApiError('export_access_changed', 403);
+            }
+        }
+        unset($manifest['retainedAssets']);
         if (isset($request['cover'])) {
             $manifest['cover'] = $this->covers->freeze($actor, CoverSources::normalize($request['cover']), $request['catalogueId'] ?? null);
-            self::checkMedia($manifest);
         }
-        if (strlen(Input::json($manifest)) > ExportPlan::MAX_SOURCE_BYTES) throw new ApiError('export_scope_too_large', 422);
+        self::checkMedia($manifest);
         return $manifest;
     }
 
@@ -116,7 +146,28 @@ final readonly class ExportJobs
         if ($image = $manifest['cover']['image'] ?? null) $files[$image['id']] = $image;
         $unique = array_column($files,'bytes','sha256');
         if (count($files) > 150 || array_sum($unique) > 64 * 1024 * 1024) throw new ApiError('export_media_too_large',422);
-        if (strlen(Input::json($manifest)) > ExportPlan::MAX_SOURCE_BYTES) throw new ApiError('export_scope_too_large',422);
+        $excess = strlen(Input::json($manifest)) - ExportPlan::MAX_SOURCE_BYTES;
+        if ($excess > 0) self::reportOverflow($manifest['pages'], $excess);
+    }
+
+    /** Only on failure, peel off complete sources from the end to locate the one crossing the limit. */
+    private static function reportOverflow(array $pages, int $excess): never
+    {
+        foreach (array_reverse($pages, true) as $id => $page) {
+            $location = ['discussionId' => (string) $id];
+            foreach (array_reverse($page['replies'], true) as $i => $reply) {
+                $excess -= strlen(Input::json($reply)) + ($i ? 1 : 0);
+                if ($excess <= 0) {
+                    throw new ApiError('export_scope_too_large', 422, meta: $location + ['postId' => (string) $reply['post']]);
+                }
+            }
+            $page['replies'] = [];
+            $excess -= strlen(Input::json($page)) + strlen('"'.$id.'":') + ($id === array_key_first($pages) ? 0 : 1);
+            if ($excess <= 0) {
+                throw new ApiError('export_scope_too_large', 422, meta: $location + ['postId' => (string) $page['post']]);
+            }
+        }
+        throw new ApiError('export_scope_too_large', 422);
     }
 
     /** Called with the target manuscript locked. Whole issues and their chapters share the queue. */
@@ -198,11 +249,16 @@ final readonly class ExportJobs
             if (!$changed || $chapter) return (bool) $changed;
             if (!$failure) {
                 $rows = [];
+                $editionData = ['pdf_hash' => $hash];
+                if (isset($positions['intro'])) {
+                    $editionData['design->introPage'] = $positions['intro'];
+                    unset($positions['intro']);
+                }
                 foreach ($positions as $entry => $targets) {
                     $rows[] = ['edition_id' => $job->id, 'discussion_id' => $entry, 'positions' => Input::json($targets)];
                 }
                 foreach (array_chunk($rows, 30) as $batch) $this->db->table('ext_wiki_pdf_positions')->insert($batch);
-                $this->db->table('ext_wiki_editions')->where('id', $job->id)->update(['pdf_hash' => $hash]);
+                $this->db->table('ext_wiki_editions')->where('id', $job->id)->update($editionData);
             }
             // Rendering only prepares a private proof. Only the signing transaction publishes.
             IssuePublication::rendered($this->db, $manuscript, $job, $failure);

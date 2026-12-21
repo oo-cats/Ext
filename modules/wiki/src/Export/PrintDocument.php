@@ -24,10 +24,17 @@ final class PrintDocument
     private array $citations = [];
     private array $fieldCitations = [];
     private readonly array $blockTypes;
-    private int $postId;
+    private int $discussionId;
+    private int $linkOrdinal;
+    private string $prefix;
+    private array $bibliography;
+    private ?int $replyNumber;
 
-    public function __construct(private readonly array $plan, private readonly array $files)
-    {
+    public function __construct(
+        private readonly array $plan,
+        private readonly array $files,
+        private readonly bool $webAnchors = true,
+    ) {
         $this->blockTypes = $plan['blockTypes'] ?? DocumentBlocks::definitions();
         $counts = [];
         foreach ($plan['chapters'] as $chapter) {
@@ -45,17 +52,19 @@ final class PrintDocument
             }
         }
         foreach ($plan['pages'] as $id => $page) {
-            foreach ($page['refs'] as $ref) {
-                if ((int) $ref['id'] !== (int) $id && isset($plan['pages'][$ref['id']])) $this->backlinks[$ref['id']][$id] = true;
+            foreach ([$page, ...($page['replies'] ?? [])] as $source) {
+                foreach ($source['refs'] as $ref) {
+                    if ((int) $ref['id'] !== (int) $id && isset($plan['pages'][$ref['id']])) $this->backlinks[$ref['id']][$id] = true;
+                }
             }
             foreach ($page['headings'] as $heading) {
-                $this->anchors[$id][$heading['anchor']] = $heading['title'];
+                $this->anchors['doc-'.$id][$heading['anchor']] = $heading['title'];
             }
             foreach ($page['bylines'] ?? [] as $anchor => $note) {
-                if (!preg_match(self::PARAGRAPH, (string) $anchor) || isset($this->anchors[$id][$anchor])) {
+                if (!preg_match(self::PARAGRAPH, (string) $anchor) || isset($this->anchors['doc-'.$id][$anchor])) {
                     throw new ApiError('export_anchor_mismatch', 409, meta: ['discussionId' => $id]);
                 }
-                $this->anchors[$id][$anchor] = true;
+                $this->anchors['doc-'.$id][$anchor] = true;
             }
         }
     }
@@ -132,14 +141,9 @@ final class PrintDocument
         return $notes;
     }
 
-    /** Both renderers consume the same escaped and snapshot-bound editorial copy. */
-    private function credits(int $id, array $page): string
+    private static function credits(array $page): string
     {
-        $intro = trim($this->plan['introduction'] ?? '');
         $html = '';
-        if ($intro !== '' && empty($this->plan['excerpt']) && $id === (int)array_key_first($this->articleLevels)) {
-            $html .= '<blockquote class="ExtRead-intro"><p><strong>编者按</strong></p><p>'.nl2br(self::e($intro), false).'</p></blockquote>';
-        }
         $source = [];
         if (($page['author'] ?? '') !== '') $source[] = '作者　'.self::e($page['author']);
         $original = $page['originalTitle'] ?? '';
@@ -156,9 +160,46 @@ final class PrintDocument
 
     public function pageHtml(int $discussionId): string
     {
-        $id = $discussionId;
-        $this->postId = $id;
-        $page = $this->plan['pages'][$id] ?? throw new ApiError('export_unavailable', 404);
+        $this->discussionId = $discussionId;
+        $this->linkOrdinal = 0;
+        $page = $this->plan['pages'][$discussionId] ?? throw new ApiError('export_unavailable', 404);
+        $replies = $page['replies'] ?? [];
+        $html = self::credits($page);
+        if (!$replies) return $html.$this->sourceHtml($page);
+
+        $target = 'doc-'.$discussionId.'-replies';
+        $html .= '<p class="ExtEdition-generated"><a href="#'.$target.'">精选回复 · '.count($replies).'</a></p>';
+        $html .= $this->sourceHtml($page);
+        $html .= '<div class="ExtRead-replyTitle" id="'.$target.'"><p><strong>精选回复 · '.count($replies).'</strong></p></div>';
+        $numbers = array_column($replies, 'number', 'post');
+        foreach ($replies as $reply) {
+            $prefix = 'doc-'.$discussionId.'-reply-'.$reply['post'];
+            $parent = $reply['parent'] ?? null;
+            $number = (int) $reply['number'];
+            $author = self::e($reply['author'] ?: '匿名');
+            $address = self::e($this->plan['forum'].'/d/'.$discussionId.'/'.$number);
+            $html .= '<div class="ExtRead-reply" data-author="'.$author.'" data-number="'.$number.'">';
+            $html .= '<div id="'.$prefix.'" class="ExtRead-replyCredit"><p><strong>'.$author.'</strong> · '
+                .self::e($reply['date']).' · <a href="'.$address.'">第 '.$number.' 楼</a>';
+            if (isset($numbers[$parent])) {
+                $html .= ' · <a href="#doc-'.$discussionId.'-reply-'.$parent.'">回应第 '.$numbers[$parent].' 楼</a>';
+            }
+            $html .= '</p></div>'.$this->sourceHtml($reply, $prefix).'</div>';
+        }
+        $this->replyNumber = null;
+        return $html;
+    }
+
+    /** Citations, local links and fallback paragraph numbers belong to the individual post. */
+    private function sourceHtml(array $page, ?string $replyPrefix = null): string
+    {
+        $id = $this->discussionId;
+        $this->prefix = $replyPrefix ?? 'doc-'.$id;
+        $this->replyNumber = $replyPrefix === null ? null : (int) $page['number'];
+        $this->bibliography = $page['bibliography'] ?? [];
+        if ($replyPrefix !== null) {
+            $this->anchors[$replyPrefix] = array_column($page['headings'], 'title', 'anchor');
+        }
         $dom = new DOMDocument();
         $dom->loadHTML('<!doctype html><html><head><meta charset="utf-8"></head><body>'.$page['html'].'</body></html>',
             LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
@@ -202,7 +243,7 @@ final class PrintDocument
             // An earlier heading with the same text must never steal a later heading's target.
             if (($named[$anchor] ?? null) !== $level) $anchor = null;
             else unset($named[$anchor]);
-            $destination = $anchor !== null ? 'doc-'.$id.'-s-'.$anchor : 'doc-'.$id.'-h-'.($index + 1);
+            $destination = $this->prefix.($anchor !== null ? '-s-'.$anchor : '-h-'.($index + 1));
             $heading->setAttribute('data-print-index', (string) $index);
             $this->outline[] = ['title' => $title, 'dest' => $destination, 'depth' => $depth, 'number' => $numbered ? implode('.', $counts) : ''];
         }
@@ -210,7 +251,8 @@ final class PrintDocument
         if (!$body) throw new ApiError('export_anchor_mismatch', 409, meta: ['discussionId' => $id]);
         $expected = $page['bylines'] ?? [];
         $this->markBlocks($body);
-        $html = $this->credits($id, $page);
+        $html = '';
+        $ordinal = 0;
         $placement = null;
         foreach ($body->childNodes as $node) {
             // A placeholder before the prose must not change the order of first citation.
@@ -226,7 +268,11 @@ final class PrintDocument
                 }
                 unset($expected[$anchor]);
                 // Pandoc emits a labelled, breakable Typst block for this div.
-                $block = '<div id="doc-'.$id.'-s-'.$anchor.'">'.$block.'</div>';
+                $block = '<div id="'.$this->prefix.'-s-'.$anchor.'">'.$block.'</div>';
+            } elseif ($this->webAnchors && trim($block) !== '' && !($node instanceof DOMElement && (
+                $node->hasAttribute('data-print-index') || $node->hasAttribute('data-print-label') || $node->hasAttribute('data-print-end')
+            ))) {
+                $block = '<div id="'.$this->prefix.'-b-'.(++$ordinal).'">'.$block.'</div>';
             }
             $html .= $block;
         }
@@ -238,10 +284,10 @@ final class PrintDocument
 
     private function cite(string $keys, string $locator = '', string $context = ''): string
     {
-        $prefix = 'doc-'.$this->postId;
+        $prefix = $this->prefix;
         $links = [];
         foreach (array_unique(array_map('trim', explode(',', $keys))) as $key) {
-            if (!isset($this->plan['pages'][$this->postId]['bibliography'][$key])) {
+            if (!isset($this->bibliography[$key])) {
                 $links[] = '出处待补 · '.self::e($key);
                 continue;
             }
@@ -273,7 +319,7 @@ final class PrintDocument
         if (!$this->citations) return '';
         $html = '<div class="ExtEdition-generated"><p><strong>参考文献</strong></p>';
         foreach ($this->citations as $key => ['number' => $number, 'uses' => $uses]) {
-            $item = $this->plan['pages'][$this->postId]['bibliography'][$key];
+            $item = $this->bibliography[$key];
             $title = self::e($item['title']);
             $url = $this->url($item['url'] ?? '');
             if ($url) $title = '<a href="'.self::e($url).'">'.$title.'</a>';
@@ -283,7 +329,7 @@ final class PrintDocument
             if (isset($item['publication'])) $parts[] = self::e($item['publication']);
             if (isset($item['date'])) $parts[] = self::e($item['date']);
             if (isset($item['accessed'])) $parts[] = '访问于 '.self::e($item['accessed']);
-            $html .= '<div id="doc-'.$this->postId.'-bib-'.$number.'"><p>['.$number.'] '.implode(' · ', $parts);
+            $html .= '<div id="'.$this->prefix.'-bib-'.$number.'"><p>['.$number.'] '.implode(' · ', $parts);
             foreach ($uses as $target => $label) $html .= '　<a href="#'.$target.'">↩ '.self::e($label).'</a>';
             $html .= '</p></div>';
         }
@@ -305,9 +351,9 @@ final class PrintDocument
             $anchor = $start->getAttribute('data-anchor');
             $name = $this->blockTypes[$key][0] ?? $key;
             $title = trim($start->getAttribute('data-title'));
-            if (isset($this->blockNumbers[$this->postId][$anchor])) {
-                $name .= ' '.$this->blockNumbers[$this->postId][$anchor];
-                $this->anchors[$this->postId][$anchor] = $name;
+            if ($this->replyNumber === null && isset($this->blockNumbers[$this->discussionId][$anchor])) {
+                $name .= ' '.$this->blockNumbers[$this->discussionId][$anchor];
+                $this->anchors[$this->prefix][$anchor] = $name;
             }
             $start->setAttribute('data-print-label', $title === '' ? $name : $name.'　'.$title);
             $node->setAttribute('data-print-end', '1');
@@ -322,11 +368,18 @@ final class PrintDocument
         return $html;
     }
 
+    private function local(string $anchor, string $label): string
+    {
+        if ($this->replyNumber === null) return $this->internal($this->discussionId, $anchor, $label);
+        if (!isset($this->anchors[$this->prefix][$anchor])) return $label.'<small>〔本版未找到此处〕</small>';
+        return '<a href="#'.$this->prefix.'-s-'.self::e($anchor).'">'.$label.'</a>';
+    }
+
     private function internal(int $id, string $anchor, string $label): string
     {
         if (!isset($this->plan['titles'][$id]) && !isset($this->plan['pages'][$id])) return '条目不可用';
         if (isset($this->plan['pages'][$id])) {
-            if ($anchor !== '' && !isset($this->anchors[$id][$anchor])) {
+            if ($anchor !== '' && !isset($this->anchors['doc-'.$id][$anchor])) {
                 return $label.'<small>〔本版未找到此处〕</small>';
             }
             $href = '#doc-'.$id.($anchor !== '' ? '-s-'.$anchor : '');
@@ -337,12 +390,18 @@ final class PrintDocument
         } else {
             $href = $this->plan['forum'].'/d/'.$id.($anchor !== '' ? '#'.rawurlencode($anchor) : '');
         }
-        return '<a href="'.self::e($href).'">'.$label.'</a>';
+        $occurrence = $this->webAnchors && $href[0] === '#' ? ' id="doc-'.$this->discussionId.'-r-'.(++$this->linkOrdinal).'"' : '';
+        return '<a'.$occurrence.' href="'.self::e($href).'">'.$label.'</a>';
     }
 
     private function forumLink(): string
     {
-        return '<a href="'.self::e($this->plan['forum'].'/d/'.$this->postId).'">在论坛查看</a>';
+        return '<a href="'.self::e($this->forumAddress()).'">在论坛查看</a>';
+    }
+
+    private function forumAddress(): string
+    {
+        return $this->plan['forum'].'/d/'.$this->discussionId.($this->replyNumber !== null ? '/'.$this->replyNumber : '');
     }
 
     private function url(string $href): ?string
@@ -381,7 +440,7 @@ final class PrintDocument
     private function component(string $marker): string
     {
         [$key] = explode('|', $marker);
-        $page = $this->plan['pages'][$this->postId];
+        $page = $this->plan['pages'][$this->discussionId];
         if (isset($page['components'][$marker])) {
             $html = '';
             foreach ($page['components'][$marker] as $block) {
@@ -403,7 +462,7 @@ final class PrintDocument
         }
         if ($key === 'collection') return '';
         $info = $page['info'];
-        if ($key === 'backlinks') return $this->namedLinks(array_keys($this->backlinks[$this->postId] ?? []), true);
+        if ($key === 'backlinks') return $this->namedLinks(array_keys($this->backlinks[$this->discussionId] ?? []), true);
         if ($key === 'related') return $this->namedLinks($page['related']);
         if ($key === 'tags') return '<p>'.self::e(implode(' · ', $info['tags'] ?? [])).'</p>';
         $picture = isset($info['image']['src']) ? $this->picture($info['image']['src'], $page['title'], '35%') : '';
@@ -431,7 +490,7 @@ final class PrintDocument
         $classes = preg_split('/\s+/', $node->getAttribute('class'));
         if (in_array('ExtDoc-start', $classes, true) && $node->hasAttribute('data-print-label')) {
             $anchor = $node->getAttribute('data-anchor');
-            $id = isset($this->anchors[$this->postId][$anchor]) ? ' id="doc-'.$this->postId.'-s-'.self::e($anchor).'"' : '';
+            $id = isset($this->anchors[$this->prefix][$anchor]) ? ' id="'.$this->prefix.'-s-'.self::e($anchor).'"' : '';
             return '<div class="ExtDoc-block" data-kind="'.self::e($node->getAttribute('data-kind')).'"'.$id.'>'
                 .'<p class="ExtDoc-label"><strong>'.self::e($node->getAttribute('data-print-label')).'</strong></p>';
         }
@@ -439,14 +498,15 @@ final class PrintDocument
         if (in_array('ExtDoc-reference', $classes, true)) {
             $anchor = $node->getAttribute('data-anchor');
             $label = trim($node->getAttribute('data-label'));
-            $automatic = $this->anchors[$this->postId][$anchor] ?? null;
+            $automatic = $this->anchors[$this->prefix][$anchor] ?? null;
             if ($label === '') $label = is_string($automatic) ? $automatic : '#'.$anchor;
-            return $this->internal($this->postId, $anchor, self::e($label));
+            return $this->local($anchor, self::e($label));
         }
         if (in_array('ExtCite', $classes, true)) {
             return $this->cite($node->getAttribute('data-keys'), $node->getAttribute('data-locator'));
         }
         if (in_array('ExtWiki-component', $classes, true)) {
+            if ($this->replyNumber !== null) return $this->forumLink();
             $marker = $node->getAttribute('data-component');
             return $this->component($marker).(explode('|', $marker, 2)[0] === 'infobox' ? $this->fieldNotes() : '');
         }
@@ -461,7 +521,7 @@ final class PrintDocument
         }
         if (in_array('ExtMusic-ref', $classes, true)) {
             $label = (new \DOMXPath($node->ownerDocument))->query('.//*[contains(@class,"ExtMusic-ref-title")]', $node)->item(0)?->textContent;
-            return '<a href="'.self::e($this->plan['forum'].'/d/'.$this->postId).'">'.self::e($label ?? '在论坛播放').'</a>';
+            return '<a href="'.self::e($this->forumAddress()).'">'.self::e($label ?? '在论坛播放').'</a>';
         }
         if (in_array('ExtPosts-toc', $classes, true)) {
             $numbered = !in_array('ExtPosts-toc--unnumbered', $classes, true);
@@ -471,10 +531,14 @@ final class PrintDocument
         }
         if (preg_match('/^h[1-6]$/D', $tag) && $node->hasAttribute('data-print-index')) {
             $h = $this->outline[(int) $node->getAttribute('data-print-index')];
-            $n = min(6, $this->articleLevels[$this->postId] + $h['depth']);
+            $n = min(6, $this->articleLevels[$this->discussionId] + $h['depth']);
             $number = !empty($this->plan['numberHeadings']) && $h['number'] !== '' ? $h['number'].'　' : '';
             $title = $node->hasAttribute('data-print-citations')
                 ? preg_replace('/\s*\{#[\w-]+\}\s*$/u', '', trim($this->children($node))) : self::e($h['title']);
+            if ($this->replyNumber !== null) {
+                return '<div class="ExtRead-replyHeading" role="heading" aria-level="'.$n.'" id="'.self::e($h['dest']).'"><p><strong>'
+                    .$number.$title.'</strong></p></div>';
+            }
             return '<h'.$n.' id="'.self::e($h['dest']).'">'.$number.$title.'</h'.$n.'>';
         }
         if ($tag === 'img') {
@@ -485,7 +549,7 @@ final class PrintDocument
         if ($tag === 'a') {
             $raw = $node->getAttribute('href');
             $label = $this->children($node);
-            if (str_starts_with($raw, '#')) return $this->internal($this->postId, rawurldecode(substr($raw, 1)), $label);
+            if (str_starts_with($raw, '#')) return $this->local(rawurldecode(substr($raw, 1)), $label);
             $url = $this->url($raw);
             if ($url === null) return $label;
             $target = DocumentLinks::url($url, $this->plan['forum']);

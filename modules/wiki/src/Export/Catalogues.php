@@ -113,6 +113,7 @@ final readonly class Catalogues
         $snapshot = $manifest;
         unset($snapshot['at']);
         $signature = hash('sha256', Input::json($snapshot));
+        $basis = PublicationContent::basis($manifest);
         $outline = [];
         $credits = 0;
         $warnings = $targets = [];
@@ -123,29 +124,49 @@ final readonly class Catalogues
             $items = [];
             foreach ($chapter['ids'] as $id) {
                 $page = $manifest['pages'][$id];
-                $items[] = ['id' => (string) $id, 'title' => $page['title'], 'revisionId' => $page['head'],
-                    'digest' => hash('sha256', Input::json($page))];
+                $item = ['id' => (string) $id, 'title' => $page['title'], 'revisionId' => $page['head'],
+                    'digest' => hash('sha256', Input::json(PublicationContent::article($page)))];
+                if (isset($basis['replies'][$id])) $item['replyDigests'] = $basis['replies'][$id];
+                $items[] = $item;
                 foreach ($page['bylines'] as $credit) {
                     if ($credit['names'] || $credit['source'] !== '') $credits++;
                 }
-                if (!empty($page['missingReference'])) {
-                    $warnings['reference-'.$id] = $page['title'].' → 长期引用不可用';
+                self::checkReferences($page, $page['title'], $manifest, $targets, $warnings);
+                foreach ($page['replies'] as $reply) {
+                    self::checkReferences($reply, $page['title'].' · 第 '.$reply['number'].' 楼', $manifest, $targets, $warnings);
                 }
-                foreach ($page['refs'] as $ref) {
-                    $target = $manifest['pages'][$ref['id']] ?? null;
-                    $anchor = $ref['anchor'] ?? '';
-                    if ((!$target && !isset($manifest['titles'][$ref['id']])) ||
-                        ($target && $anchor !== '' && !isset($targets[$ref['id']][$anchor]))) {
-                        $warning = $page['title'].' → '.($target ? $target['title'].' #'.$anchor : '目标不可用');
-                        $warnings[$warning] = $warning;
-                    }
+                foreach ($page['assetIds'] as $asset) {
+                    if (!isset($manifest['assets'][$asset])) throw new ApiError('export_access_changed', 403);
                 }
-                if (array_diff($page['assetIds'], array_keys($manifest['assets']))) throw new ApiError('export_access_changed', 403);
             }
             $outline[] = ['id' => $chapter['id'], 'depth' => $chapter['depth'], 'title' => $chapter['title'], 'items' => $items];
         }
-        return ['signature' => $signature, 'outline' => $outline, 'credits' => $credits,
-            'warnings' => array_values($warnings), 'manifest' => $manifest, 'review' => array_keys(PublicationContent::basis($manifest)['review'])];
+        return compact('signature', 'outline', 'credits', 'manifest', 'basis') + [
+            'warnings' => array_keys($warnings),
+            'introduction' => $manifest['introduction'],
+            'replyCount' => array_sum(array_map('count', $basis['replies'])),
+            'review' => array_keys($basis['review']),
+        ];
+    }
+
+    private static function checkReferences(array $source, string $label, array $manifest, array $targets, array &$warnings): void
+    {
+        if (!empty($source['missingReference'])) $warnings[$label.' → 长期引用不可用'] = true;
+        $anchors = null;
+        foreach ($source['refs'] as $ref) {
+            $id = $ref['id'];
+            $anchor = $ref['anchor'] ?? '';
+            if (!empty($ref['local'])) {
+                $anchors ??= array_fill_keys(array_column($source['headings'], 'anchor'), true) + $source['bylines'];
+                if (!isset($anchors[$anchor])) $warnings[$label.' → #'.$anchor] = true;
+            } elseif (isset($manifest['pages'][$id])) {
+                if ($anchor !== '' && !isset($targets[$id][$anchor])) {
+                    $warnings[$label.' → '.$manifest['pages'][$id]['title'].' #'.$anchor] = true;
+                }
+            } elseif (!isset($manifest['titles'][$id])) {
+                $warnings[$label.' → 目标不可用'] = true;
+            }
+        }
     }
 
     public function preview(User $actor, object $row, array $selection, array $body, callable $snapshot): array
@@ -172,7 +193,7 @@ final readonly class Catalogues
             if (!hash_equals($summary['signature'],$signature)) throw new ApiError('export_preview_changed',409);
             return ['sample'=>$this->document($manifest)->pageHtml($entry)];
         }
-        $summary['changes'] = $this->changes($row,$summary['outline']);
+        $summary['changes'] = $this->changes($actor, $row->current_id, $summary['outline'], $summary['introduction']);
         $document = $this->document($manifest);
         $ids = array_keys($manifest['pages']);
         $summary['sample'] = $document->pageHtml((int)$ids[0]);
@@ -189,7 +210,8 @@ final readonly class Catalogues
             $this->cache->put($cacheKey,['selection'=>hash('sha256', Input::json($selection)),
                 'signature'=>$summary['signature'],'manifest'=>$manifest],600);
         }
-        unset($summary['manifest']);
+        $summary['outline'] = Editions::contents($summary['outline']);
+        unset($summary['manifest'], $summary['basis']);
         return $summary + ['title'=>$row->title,'number'=>$row->last_number+1];
     }
 
@@ -200,21 +222,38 @@ final readonly class Catalogues
         return new PrintDocument($manifest, $files);
     }
 
-    private function changes(object $row, array $outline): array
+    public function changes(User $actor, ?string $current, array $outline, string $introduction): array
     {
-        if (!$row->current_id) return [];
-        $prior = Input::decode($this->db->table('ext_wiki_editions')->where('id', $row->current_id)->value('outline'));
-        $old = array_column(array_merge(...array_column($prior, 'items')), null, 'id');
-        $new = array_column(array_merge(...array_column($outline, 'items')), null, 'id');
-        $changed = $unverified = [];
+        if (!$current) return [];
+        $edition = $this->db->table('ext_wiki_editions')->find($current, ['outline', 'design', 'access_scope']);
+        if (!$edition || !$this->jobs->permitted($actor, [Input::decode($edition->access_scope)])) return [];
+
+        $index = static fn (array $outline) => array_column(array_merge(...array_column($outline, 'items')), null, 'id');
+        $old = $index(Input::decode($edition->outline));
+        $new = $index($outline);
+        $design = Input::decode($edition->design);
+        $changed = $replies = [];
         foreach (array_intersect_key($new, $old) as $id => $item) {
-            if (!isset($old[$id]['digest'])) {
-                if ($old[$id]['title'] !== $item['title'] || $old[$id]['revisionId'] !== $item['revisionId']) $changed[] = $item['title'];
-                else $unverified[] = $item['title'];
-            } elseif ($item['digest'] !== $old[$id]['digest']) $changed[] = $item['title'];
+            if ($old[$id]['digest'] !== $item['digest']) $changed[] = $item['title'];
+            $before = array_column($old[$id]['replyDigests'] ?? [], 1, 0);
+            $after = array_column($item['replyDigests'] ?? [], 1, 0);
+            if ($after === $before) continue;
+            $common = array_intersect_key($after, $before);
+            $replies[] = [
+                'id' => (string) $id,
+                'title' => $item['title'],
+                'added' => count($after) - count($common),
+                'removed' => count($before) - count($common),
+                'changed' => count(array_diff_assoc($common, $before)),
+                'reordered' => array_keys($common) !== array_keys(array_intersect_key($before, $after)),
+            ];
         }
-        return ['added' => array_column(array_diff_key($new, $old), 'title'), 'removed' => count(array_diff_key($old, $new)),
-            'reordered' => array_keys(array_intersect_key($old, $new)) !== array_keys(array_intersect_key($new, $old)), 'changed' => $changed, 'unverified' => count($unverified)];
+        return compact('changed', 'replies') + [
+            'introduction' => $design['introduction'] !== $introduction,
+            'added' => array_column(array_diff_key($new, $old), 'title'),
+            'removed' => count(array_diff_key($old, $new)),
+            'reordered' => array_keys(array_intersect_key($old, $new)) !== array_keys(array_intersect_key($new, $old)),
+        ];
     }
 
     /** Called with the catalogue locked. Staging HTML and search runs later on the PDF worker. */
@@ -234,6 +273,7 @@ final readonly class Catalogues
             'id' => $key, 'catalogue_id' => $row->catalogue_id, 'revision_id' => $manifest['catalogueRevision'], 'number' => $manifest['number'],
             'manuscript_id'=>$row->id,'note'=>$prepared['note'] ?? null,
             'design'=>Input::json(['web'=>$manifest['web'] ?? 'reader','issueLabel'=>$row->label,'issueDate'=>$row->issue_date,
+                'introduction' => $intro, 'replyCount' => $prepared['replyCount'],
                 'intro'=>mb_strimwidth($intro, 0, 200, '…'), 'featured'=>$featured,
                 'style'=>$manifest['style'] ?? [],'cover'=>array_intersect_key($manifest['cover'] ?? [], array_flip(['source','layout','x','y','alt','credit']))]),
             'access_scope' => Input::json(ExportJobs::scope($manifest)), 'outline' => Input::json($prepared['outline']),

@@ -61,10 +61,12 @@ final readonly class PdfWorker
                     }
                 } finally { fclose($stream); }
             }
-            $document = new PrintDocument($manifest, $paths);
+            // Transient web paragraphs and backlink occurrences need no Typst blocks or page lookups.
+            $document = new PrintDocument($manifest, $paths, webAnchors: false);
             $edition = $job->chapter_of === null ? $job->id : null;
             $html = $document->html($edition ?? $job->chapter_of);
             $metadata = ['title' => $job->title, 'at' => $manifest['at']];
+            if ($edition && ($manifest['introduction'] ?? '') !== '') $metadata['introduction'] = $manifest['introduction'];
             if (isset($manifest['number'])) $metadata['number'] = $manifest['number'];
             $metadata['bylines'] = $document->bylines();
             $metadata['style'] = PdfTemplates::style($manifest['style'] ?? []);
@@ -85,7 +87,7 @@ final readonly class PdfWorker
             $this->execute(['typst', 'compile', '--root', '.', 'main.typ', 'document.pdf'], $work);
             $size = filesize($work.'/document.pdf');
             if (!$size || $size > 80 * 1024 * 1024) throw new ApiError('export_file_limit', 422);
-            $positions = $edition ? $this->positions($work, $html) : [];
+            $positions = $edition ? $this->positions($work, $html, isset($metadata['introduction'])) : [];
             if (!rename($work.'/document.pdf', $output)) throw new ApiError('export_storage_unavailable', 503);
             if (!$this->jobs->finish($job, null, $warnings, $positions) && is_file($output)) unlink($output);
         } catch (\Throwable $error) {
@@ -155,9 +157,10 @@ final readonly class PdfWorker
     }
 
     /** Query the same frozen, paginated Typst document once per edition, never on a reader request. */
-    private function positions(string $dir, string $html): array
+    private function positions(string $dir, string $html, bool $introduction): array
     {
         preg_match_all('/\bid="(doc-[1-9][0-9]*(?:-[a-zA-Z0-9_-]+)?)"/', $html, $matches);
+        if ($introduction) $matches[1][] = 'intro';
         if (!$matches[1]) return [];
         if (file_put_contents($dir.'/targets.json', Input::json($matches[1])) === false) throw new ApiError('export_storage_unavailable', 503);
         $expr = <<<'TYP'
@@ -175,7 +178,9 @@ final readonly class PdfWorker
         $byEntry = [];
         foreach ($matches[1] as $key) {
             $page = $pages[$key] ?? null;
-            if (is_int($page) && $page > 0) $byEntry[(int) substr($key, 4)][$key] = $page;
+            if (!is_int($page) || $page <= 0) continue;
+            if ($key === 'intro') $byEntry['intro'] = $page;
+            else $byEntry[(int) substr($key, 4)][$key] = $page;
         }
         return $byEntry;
     }

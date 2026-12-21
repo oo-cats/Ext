@@ -112,10 +112,11 @@
       for (const storage of ['localStorage', 'sessionStorage']) {
         try {
           const saved = JSON.parse(window[storage].getItem(this.key));
+          if (storage === 'localStorage' && saved?.persistent === true) this.persistent = true;
           if (!/^[1-9]\d*$/.test(saved?.entry) || (saved.anchor &&
               (typeof saved.anchor !== 'string' || !saved.anchor.startsWith('doc-' + saved.entry + '-')))) continue;
           this.saved = saved;
-          this.persistent = storage === 'localStorage';
+          this.persistent ||= storage === 'localStorage';
           break;
         } catch {}
       }
@@ -131,7 +132,7 @@
     }
     persist(enabled) {
       try {
-        if (enabled && this.saved) localStorage.setItem(this.key, JSON.stringify(this.saved));
+        if (enabled) localStorage.setItem(this.key, JSON.stringify(this.saved ?? { persistent: true }));
         else localStorage.removeItem(this.key);
         this.persistent = enabled;
       } catch { app.alerts.show({ type: 'warning' }, '无法更改本机进度设置，请检查浏览器存储权限。'); }
@@ -220,6 +221,8 @@
       contents: '章节目录', more: '阅读工具' };
     const statuses = { received: '已收到', accepted: '已采纳，待出版', resolved: '已修复', closed: '已处理' };
     const shorten = (text, length) => text.length > length ? text.slice(0, length) + '…' : text;
+    const replyTarget = anchor => /^doc-\d+-reply-\d+/.exec(anchor)?.[0];
+    const elementOf = node => node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
 
     class Reader extends Page {
       oninit(vnode) {
@@ -237,7 +240,10 @@
         this.mobile = window.matchMedia('(max-width: 767px)');
         this.onLayout = () => m.redraw();
         this.mobile.addEventListener('change', this.onLayout);
-        this.onHistory = () => this.scrollTo(location.hash.slice(1));
+        this.onHistory = () => {
+          if (location.pathname === read(this.version, this.edition.page.id) ||
+              (!this.entry && location.pathname === read(this.version))) this.scrollTo(location.hash.slice(1));
+        };
         this.onScroll = () => {
           const y = window.scrollY;
           if (y > this.previousY + 2 && y > 180) this.controls?.classList.add('is-scrolling');
@@ -274,6 +280,7 @@
           if (this.gone || this.progress.owner !== app.session.user) return;
           if (!result.page) { this.error = '此版本暂不可用。'; return; }
           this.edition = result;
+          this.onIntro = !!result.introduction && (!location.hash || location.hash === '#intro');
           this.state.list = listOrigin(result.catalogueId, result.manuscriptId) || this.state.list;
           this.order = result.outline.flatMap(c => c.items);
           this.position = this.order.findIndex(r => r.id === result.page.id);
@@ -290,10 +297,18 @@
         this.progress.remember(this.edition.page.id, anchor, this.position + 1);
       }
       // The published top-level blocks are in reading order. Inspect only O(log n) boxes at scroll rest.
-      track() {
+      track(target) {
         if (this.gone || !this.root?.isConnected || this.panel) return;
-        const edge = Math.max(0, document.getElementById('header')?.getBoundingClientRect().bottom || 0)
+        // Near the end of a page, scrolling can stop well before the requested paragraph.
+        // Keep the explicit target until the viewport actually moves from that position.
+        if (!target && window.scrollY === this.jumpY) return;
+        this.jumpY = target ? window.scrollY : undefined;
+        const edge = target ? target.getBoundingClientRect().top
+          : Math.max(0, document.getElementById('header')?.getBoundingClientRect().bottom || 0)
           + (this.controls?.offsetHeight || 0) + 28;
+        const onIntro = !!this.intro && (target ? target === this.intro : this.intro.getBoundingClientRect().bottom > edge);
+        if (this.onIntro !== onIntro) { this.onIntro = onIntro; m.redraw(); }
+        if (onIntro) return;
         const active = nodes => {
           let lo = 0, hi = nodes.length;
           while (lo < hi) {
@@ -305,21 +320,27 @@
         };
         const heading = active(this.headings);
         if (heading !== this.highlight) { this.highlight = heading; m.redraw(); }
-        const block = active(this.blocks);
+        const block = target ? (target.id === this.top ? '' : target.id) : active(this.blocks);
         // Leave the previous-visit shortcut in place until used. Removing it on scroll shifts the text.
         if (!this.resume || block) this.remember(block);
       }
       scrollTo(anchor) {
         if (!this.root?.isConnected) return;
-        if (!anchor || anchor === this.top) { window.scrollTo(0, 0); return; }
-        const target = document.getElementById(anchor);
-        if (!target || !this.root.contains(target)) {
+        const article = this.root.closest('article');
+        const start = !anchor && location.pathname === read(this.version);
+        const target = anchor ? document.getElementById(anchor) : (start && this.intro || article);
+        if (!target || (target !== this.intro && target !== article && !this.root.contains(target))) {
           app.alerts.show({ type: 'warning' }, '本版未找到此处。');
           return;
         }
-        target.scrollIntoView({ block: 'start' });
-        if (!target.hasAttribute('tabindex') && target.tagName !== 'A') target.tabIndex = -1;
-        target.focus({ preventScroll: true });
+        if (start || (!this.intro && target === article)) {
+          window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+        } else {
+          target.scrollIntoView({ block: 'start', behavior: 'instant' });
+          if (!target.hasAttribute('tabindex') && target.tagName !== 'A') target.tabIndex = -1;
+          target.focus({ preventScroll: true });
+        }
+        this.track(target);
       }
       jump(entry, anchor, event, after) {
         if (event && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0)) return;
@@ -328,9 +349,8 @@
         this.close();
         this.resume = null;
         const href = read(this.version, entry) + (anchor ? '#' + anchor : '');
-        if (entry !== this.edition.page.id) { m.route.set(href); return; }
+        if (entry !== this.edition.page.id && !(anchor === 'intro' && this.intro)) { m.route.set(href); return; }
         history.pushState(history.state, '', href);
-        this.remember(anchor);
         m.redraw();
         requestAnimationFrame(() => this.scrollTo(anchor));
       }
@@ -342,21 +362,23 @@
         this.root = root;
         const { id, page } = this.edition;
         this.top = 'doc-' + page.id;
-        // Number immutable blocks before the byline renderer adds any wrappers.
-        this.blocks = Array.from(root.children);
-        this.blocks.forEach((block, index) => { block.id ||= this.top + '-b-' + (index + 1); });
-        this.targets = Array.from(root.querySelectorAll('[id]'), block => ({
-          anchor: block.id, text: shorten(block.textContent.replace(/\s+/g, ' ').trim() || '插图', 48),
-        }));
-        this.headings = root.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]');
+        // Anchors come from the edition, before the byline renderer adds any wrappers.
+        this.blocks = root.querySelectorAll(':scope > [id], .ExtRead-reply > [id]');
+        this.replies = new Map(Array.from(root.querySelectorAll('.ExtRead-replyCredit'), credit =>
+          [credit.id, credit.parentElement.dataset]));
+        this.targets = Array.from(root.querySelectorAll('[id]:not(a):not(.ExtRead-replyTitle)'), block => {
+          const reply = this.replies.get(replyTarget(block.id));
+          const label = reply ? '第 ' + reply.number + ' 楼 · ' : '';
+          return { anchor: block.id, text: label + shorten(block.textContent.replace(/\s+/g, ' ').trim() || '插图', 48) };
+        });
+        this.headings = root.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id],.ExtRead-replyTitle');
         this.sections = Array.from(this.headings, h => ({
-          anchor: h.id, text: h.textContent, level: Math.max(0, Number(h.tagName[1]) - 3),
+          anchor: h.id, text: h.textContent, level: h.matches('div') ? 0 : Math.max(0, Number(h.tagName[1]) - 3),
         }));
-        root.querySelectorAll('a[href^="#doc-"]').forEach((a, index) => {
+        root.querySelectorAll('a[href^="#doc-"]').forEach(a => {
           const match = /^#doc-(\d+)(-.*)?$/.exec(a.hash);
           if (!match) return;
           const anchor = match[2] ? a.hash.slice(1) : '';
-          a.id = this.top + '-r-' + (index + 1);
           a.href = read(id, match[1]) + (anchor ? '#' + anchor : '');
           a.onclick = event => this.jump(match[1], anchor, event);
         });
@@ -366,24 +388,26 @@
         window.addEventListener('scroll', this.onScroll, { passive: true });
         document.addEventListener('selectionchange', this.onSelection);
         m.redraw();
-        requestAnimationFrame(() => {
-          if (!root.isConnected) return;
-          this.scrollTo(location.hash.slice(1));
-          if (!this.resume) this.remember(location.hash.slice(1));
-          this.track();
-        });
+        requestAnimationFrame(() => this.scrollTo(location.hash.slice(1)));
       }
       captureSelection() {
         if (this.gone || this.panel) return;
         const selection = window.getSelection();
         let picked;
         if (selection?.rangeCount && !selection.isCollapsed) {
-          const node = selection.getRangeAt(0).startContainer;
-          const block = (node.nodeType === 1 ? node : node.parentElement)?.closest('[id]:not(a)');
-          if (block && this.root.contains(block) && this.root.contains(selection.getRangeAt(0).endContainer)
-            && block.id.startsWith(this.top + '-')) {
-            const bounds = selection.getRangeAt(0).getBoundingClientRect();
-            picked = { anchor: block.id, text: selection.toString().trim().replace(/\s+/g, ' ').slice(0, 180),
+          const range = selection.getRangeAt(0);
+          const block = elementOf(range.startContainer)?.closest('[id]:not(a)');
+          const end = elementOf(range.endContainer)?.closest('[id]:not(a)');
+          if (block && end && this.root.contains(block) && this.root.contains(end)
+            && block.id.startsWith(this.top + '-') && !block.matches('.ExtRead-replyTitle')
+            && block.closest('.ExtRead-reply') === end.closest('.ExtRead-reply')) {
+            const bounds = range.getBoundingClientRect();
+            // Corrections are checked against one indexed block. Quotes can span the same source.
+            const first = range.cloneRange();
+            if (!block.contains(range.endContainer)) first.setEnd(block, block.childNodes.length);
+            const quote = selection.rangeCount === 1 ? selection.toString() : range.toString();
+            picked = { anchor: block.id, text: first.toString().trim().replace(/\s+/g, ' ').slice(0, 180),
+              quote: shorten(quote.trim().replace(/\s+/g, ' '), 80),
               above: bounds.top > window.innerHeight / 2 ? bounds.top + 'px' : null };
           }
         }
@@ -394,9 +418,13 @@
         const { title, number, page } = this.edition;
         const url = new URL(read(this.version, page.id), location.href);
         if (picked) url.hash = picked.anchor;
-        const quote = picked?.text ? '「' + shorten(picked.text, 80) + '」\n' : '';
-        this.citation = bib ? window.ExtDocumentBlocks.bibtex({ title: this.title, book: title, version: this.version,
-          number, entry: page.id, anchor: picked?.anchor, url: url.href, date: this.edition.publishedAt?.slice(0, 10) }) : quote + [title, versionLabel(this.edition), this.title].join(' · ') + '\n' + url.href;
+        const quote = picked?.quote ? '「' + picked.quote + '」\n' : '';
+        const reply = this.replies.get(replyTarget(picked?.anchor));
+        const source = reply ? this.title + ' · 第 ' + reply.number + ' 楼' : this.title;
+        this.citation = bib ? window.ExtDocumentBlocks.bibtex({ title: source, authors: reply ? [reply.author] : [],
+          book: title, version: this.version, number, entry: page.id, anchor: picked?.anchor, url: url.href,
+          date: this.edition.publishedAt?.slice(0, 10) })
+          : quote + [title, versionLabel(this.edition), source, reply?.author].filter(Boolean).join(' · ') + '\n' + url.href;
         try {
           await navigator.clipboard.writeText(this.citation);
           app.alerts.show({ type: 'success' }, bib ? '已复制 BibTeX。' : '已复制出处和本版链接。');
@@ -428,7 +456,7 @@
         if (panel === 'search') {
           const { data, meta } = await window.ExtWikiSearch({ edition: this.version, q: this.query.trim() }, after);
           return {
-            items: data.map(hit => ({ entry: hit.entryId, anchor: hit.anchor, text: hit.snippet, after })),
+            items: data.map(hit => ({ entry: hit.entryId, anchor: hit.anchor, text: hit.snippet, replyCredit: hit.replyCredit, after })),
             next: meta.nextCursor,
           };
         }
@@ -550,7 +578,7 @@
             'aria-label': '修复版号', placeholder: '已核对修订内容的新版版号', min: this.edition.number + 1,
             value: r.number, oninput: e => r.number = e.target.value,
           }),
-          this.results.canLinkProposal && this.proposalSelector(r),
+          this.results.canLinkProposal && !replyTarget(r.anchor) && this.proposalSelector(r),
           m('textarea.FormControl[rows=2][maxlength=500]', {
             'aria-label': '处理说明', placeholder: '处理说明（提交人可见）', value: r.reply, oninput: e => r.reply = e.target.value,
           }),
@@ -567,6 +595,7 @@
             this.destination(row.entry, row.anchor, this.titles.get(row.entry)),
             m('small', [new Date(row.createdAt).toLocaleDateString(), ' · ', statuses[row.status]]),
           ]),
+          row.replyCredit && m('small.ExtEditions-meta', row.replyCredit),
           row.context && m('blockquote', row.context),
           m('p', row.message),
           row.reply && m('p.ExtEditions-meta', '处理说明　' + row.reply),
@@ -576,7 +605,7 @@
             this.results.canReview && link(app.route('discussion', { id: row.entry }), '查看原帖'),
             this.results.canReview && this.review?.id !== row.id && action('处理', () => {
               this.review = { ...row, number: row.resolved?.number || '', options: new Map() };
-              if (this.results.canLinkProposal) this.loadProposals(this.review);
+              if (this.results.canLinkProposal && !replyTarget(row.anchor)) this.loadProposals(this.review);
             }, this.saving),
           ]),
           this.review?.id === row.id && this.reviewForm(),
@@ -639,7 +668,8 @@
             if (panel === 'corrections') return this.correction(row);
             const hit = panel === 'search' && this.state.hit;
             const current = hit && hit.entry === row.entry && hit.anchor === row.anchor;
-            return this.destination(row.entry, row.anchor, [m('strong', this.titles.get(row.entry)), m('span', row.text)], {
+            return this.destination(row.entry, row.anchor, [m('strong', this.titles.get(row.entry)),
+              row.replyCredit && row.replyCredit !== row.text && m('small.ExtEditions-meta', row.replyCredit), m('span', row.text)], {
               className: 'ExtRead-result', 'aria-current': current ? 'location' : null,
               oncreate: ({ dom }) => {
                 if (current) requestAnimationFrame(() => dom.isConnected && dom.scrollIntoView({ block: 'nearest' }));
@@ -681,13 +711,15 @@
         return m('nav.ExtEditions-contents', { 'aria-label': '章节目录' }, [
           m('div', { id: mobile ? 'ExtRead-mobileChapters' : 'ExtEditions-chapters' }, [
             this.sections.length > 0 && m('.ExtRead-tabs', [tab('全书', false), tab('本篇', true)]),
+            !this.local && this.edition.hasIntroduction &&
+              this.destination(null, 'intro', '编者按', { 'aria-current': this.onIntro ? 'location' : undefined }),
             this.local ? this.sections.map(h => this.destination(page.id, h.anchor, h.text, {
               style: { marginInlineStart: h.level * .6 + 'rem' },
               'aria-current': this.highlight === h.anchor ? 'location' : undefined,
             })) : outline.map(c => m('.ExtRead-group', { style: { marginInlineStart: (c.depth || 0) * .65 + 'rem' } }, [
               c.title && m('h3', c.title),
               c.items.map(item => this.destination(item.id, '', item.title, {
-                'aria-current': page.id === item.id ? 'page' : undefined,
+                'aria-current': !this.onIntro && page.id === item.id ? 'page' : undefined,
               })),
             ])),
           ]),
@@ -696,7 +728,7 @@
       tools(picked = null) {
         const positions = this.edition.page.pdfPositions;
         const target = picked?.anchor || this.highlight || this.top;
-        const page = positions?.[target] || (!picked && positions?.[this.top]);
+        const page = positions?.[target] || positions?.[replyTarget(target)] || (!picked && positions?.[this.top]);
         return [
           page && m('a.Button.Button--link', { target: '_blank', rel: 'noopener', href: api(this.base + '/pdf?inline=1#page=' + page) }, 'PDF 第 ' + page + ' 页'),
           tool('quote-right', '引用这一版', () => this.cite(picked)),
@@ -713,9 +745,9 @@
         return [
           m('small', [this.edition.title, ' · ', versionLabel(this.edition)]),
           note && m('p.ExtEditions-meta', note),
-          m('.ExtRead-tools', this.tools()),
-          m('h3', '原帖与修订'),
-          m('.ExtRead-tools', {
+          !this.onIntro && m('.ExtRead-tools', this.tools()),
+          !this.onIntro && m('h3', '原帖与修订'),
+          !this.onIntro && m('.ExtRead-tools', {
             // The review panel opens its own overlay and stops bubbling its link click.
             oncreate: ({ dom }) => dom.addEventListener('click', e => {
               if (e.target.closest('a') && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) this.close();
@@ -725,7 +757,7 @@
             page.collaborative && app.session.user && review('proposals', { entryId: page.id }, '提案'),
             page.collaborative && review('history', { entry: page.id }, '原帖历史'),
             page.collaborative && !!published && review('history', { entry: page.id, published }, '与原帖最新修订对比'),
-            page.canSuggest && tool('pen', '建议修改', () => {
+            page.canSuggest && tool('pen', this.replies?.size ? '建议修改首帖' : '建议修改', () => {
               this.close();
               window.ExtWikiReviews.suggest(page.id, published);
             }),
@@ -758,16 +790,34 @@
           ]),
           m('nav.ExtRead-controls[aria-label=阅读操作]', {
             oncreate: ({ dom }) => this.controls = dom,
-            style: { '--read-progress': (this.position + 1) * 100 / this.order.length + '%' },
+            style: { '--read-progress': this.onIntro ? '0%' : (this.position + 1) * 100 / this.order.length + '%' },
           }, [
             tool('list-ul', '目录', () => this.open('contents')),
-            m('span.ExtRead-index', (this.position + 1) + ' / ' + this.order.length + ' 篇'),
+            m('span.ExtRead-index', this.onIntro ? '编者按' : (this.position + 1) + ' / ' + this.order.length + ' 篇'),
             tool('search', '搜索', () => this.open('search')),
             m('a.Button.Button--link', { href: api(this.base + '/pdf'), download: true, 'aria-label': '下载 PDF' },
               [m('i.icon.fas.fa-download[aria-hidden=true]'), ' PDF']),
             tool('ellipsis-h', '更多', () => this.open('more')),
           ]),
         ];
+      }
+      introduction() {
+        const { introduction, introPage, page } = this.edition;
+        if (!introduction) return null;
+        return m('section.ExtRead-intro#intro', {
+          'aria-label': '编者按', oncreate: ({ dom }) => this.intro = dom,
+        }, [
+          m('header', [
+            m('h2', '编者按'),
+            m('.ExtRead-tools', [
+              this.destination(page.id, '', '进入正文', { className: 'Button Button--link' }),
+              introPage && m('a.Button.Button--link', {
+                target: '_blank', rel: 'noopener', href: api(this.base + '/pdf?inline=1#page=' + introPage),
+              }, 'PDF 第 ' + introPage + ' 页'),
+            ]),
+          ]),
+          m('p', introduction),
+        ]);
       }
       view() {
         if (this.progress.owner !== app.session.user) return null;
@@ -784,6 +834,7 @@
           this.header(),
           this.resume && this.destination(this.resume.entry, this.resume.anchor,
             '继续阅读 · ' + this.titles.get(this.resume.entry), { className: 'ExtRead-resume' }),
+          this.introduction(),
           m('.ExtEditions-reader', [
             !this.mobile.matches && this.nav(),
             m('article.ExtEditions-article', { id: 'doc-' + page.id }, [
@@ -793,7 +844,7 @@
                 m('nav.ExtEditions-head[aria-label=翻篇]', [turn(-1, '上一篇'), turn(1, '下一篇')]),
                 app.session.user && m('.ExtEditions-actions', [
                   tool('comment-alt', '提交勘误', () => this.open('corrections')),
-                  page.canSuggest && tool('pen', '建议修改', () =>
+                  page.canSuggest && tool('pen', this.replies?.size ? '建议修改首帖' : '建议修改', () =>
                     window.ExtWikiReviews.suggest(page.id, this.order[this.position]?.revisionId)),
                 ]),
               ]),

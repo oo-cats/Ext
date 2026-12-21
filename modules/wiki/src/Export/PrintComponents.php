@@ -36,7 +36,7 @@ final readonly class PrintComponents
         $groups[$group]['requests'][$requestKey] = compact('entry', 'marker', 'params', 'requestKey');
     }
 
-    public function freeze(User $actor, array $groups, array &$pages, array &$assets, array &$sources): void
+    public function freeze(User $actor, array $groups, array &$pages): void
     {
         foreach ($groups as $group) {
             $requests = $group['requests'];
@@ -47,13 +47,12 @@ final readonly class PrintComponents
                 $page = &$pages[$request['entry']->id];
                 $blocks = Input::list($result['blocks'] ?? null, 'blocks', 256);
                 foreach (Input::list($result['sources'] ?? [], 'sources', ExportPlan::MAX_REFERENCES) as $source) {
-                    $sources[(int) Input::id((string) $source, 'source')] = true;
+                    $page['componentSources'][] = (int) Input::id((string) $source, 'source');
                 }
                 foreach ($blocks as $block) {
-                    if (isset($block['discussion'])) $sources[(int) Input::id((string) $block['discussion'], 'discussion')] = true;
+                    if (isset($block['discussion'])) $page['componentSources'][] = (int) Input::id((string) $block['discussion'], 'discussion');
                     if (isset($block['image'])) {
                         if (!is_string($block['image']) || !preg_match('/^[0-9a-f]{32}$/D', $block['image'])) Input::bad('image');
-                        $assets[$block['image']] = true;
                         $page['assetIds'][] = $block['image'];
                     }
                 }

@@ -87,7 +87,7 @@
             : m('.ExtPress-cover[aria-hidden=true]', m('i.fas', { className: b.web === 'magazine' ? 'fa-newspaper' : 'fa-book' })),
           m('.ExtPress-name', [
             m('small', [version, b.articleCount > 0 && ' · ' + b.chapterCount + ' 章 · ' + b.articleCount + ' 篇']),
-            m('h2', link(href, b.title)),
+            m('h2', link(resume ? read(b.editionId) : href, b.title, '', resume ? { title: '从头阅读' } : {})),
             b.intro && m('p.ExtPress-intro', b.intro),
             b.highlights?.length > 0 && m('.ExtPress-picks', [
               m('small', b.relatedEntry ? '相关' : b.featured?.includes(b.highlights[0].id) ? '推荐' : '选读'),

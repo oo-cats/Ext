@@ -33,7 +33,8 @@ final readonly class Editions
         $scope = Input::decode($row->access_scope);
         $date = $design['issueDate'] ?? $row->issue_date;
         return ['manuscriptId' => (string) $row->manuscript_id, 'issueDate' => $date, 'issueLabel' => $design['issueLabel'] ?? '',
-            'coverUrl' => isset($scope['cover']) ? resolve(\Flarum\Http\UrlGenerator::class)->to('api')->path('ext/wiki/releases/'.$row->id.'/cover?thumb=1') : null] + $design;
+            'coverUrl' => isset($scope['cover']) ? resolve(\Flarum\Http\UrlGenerator::class)->to('api')->path('ext/wiki/releases/'.$row->id.'/cover?thumb=1') : null]
+            + array_intersect_key($design, array_flip(['web', 'intro', 'featured', 'style', 'cover', 'replyCount']));
     }
 
     private static function summary(object $row): array
@@ -110,11 +111,26 @@ final readonly class Editions
         return $row;
     }
 
+    /** Keep comparison data private and out of every page response. */
+    public static function contents(array $outline): array
+    {
+        foreach ($outline as $i => $chapter) {
+            foreach ($chapter['items'] as $j => $item) {
+                unset($outline[$i]['items'][$j]['digest'], $outline[$i]['items'][$j]['replyDigests']);
+            }
+        }
+        return $outline;
+    }
+
     public function read(User $actor, string $id, ?int $entry): array
     {
         $row = $this->load($actor, $id);
-        $result = self::summary($row) + ['outline' => Input::decode($row->outline)];
+        $result = self::summary($row) + ['outline' => self::contents(Input::decode($row->outline))];
+        $design = Input::decode($row->design);
+        $result['hasIntroduction'] = ($design['introduction'] ?? '') !== '';
         if ($entry === null) {
+            $result['introduction'] = $design['introduction'] ?? '';
+            $result['introPage'] = $design['introPage'] ?? null;
             foreach ($result['outline'] as $chapter) {
                 if ($chapter['items']) {
                     $entry = (int) $chapter['items'][0]['id'];

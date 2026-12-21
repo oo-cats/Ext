@@ -45,9 +45,27 @@
 } else {
   counter(page).update(1)
 }
+#if "introduction" in meta and meta.introduction != "" {
+  [#block(sticky: true, below: .8em,
+    text(font: ext-sans, size: opts.heading * 1pt, weight: "bold", fill: ink, "编者按"),
+  ) <intro>]
+  for line in meta.introduction.split("\n") {
+    if line.trim() != "" { par(line.trim()) }
+  }
+  v(1em, weak: true)
+}
 #outline(title: [目录], depth: opts.depth)
 #pagebreak()
 #let notes = if meta.bylines.len() > 0 { meta.bylines } else { (:) }
+// Keep reply credits with their first lines, outside the numbered article outline.
+#show block: it => {
+  let key = if it.has("label") { str(it.label) } else { "" }
+  if key.ends-with("-replies") {
+    block(width: 100%, above: 2em, sticky: true, inset: (top: 1em), stroke: (top: .7pt + ink), text(fill: ink, it))
+  } else if key.contains(regex("^doc-[0-9]+-reply-[0-9]+$")) {
+    block(above: 1.4em, below: .65em, sticky: true, caption(it))
+  } else { it }
+}
 // Check the labels independently of the context that lays out the body.
 #let verify-notes() = context {
   for key in notes.keys() {

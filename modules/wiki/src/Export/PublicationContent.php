@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Local\Ext\Wiki\Export;
 
 use Local\Ext\Common\Input;
-use Local\Ext\Common\ApiError;
 
 /** Publication equality is independent of the preview proof, job identity and edition number. */
 final class PublicationContent
@@ -33,58 +32,53 @@ final class PublicationContent
         return ['content_hash' => $hash, 'stats_hash' => hash('sha256', $hash.Input::json($ratings))];
     }
 
-    public static function pin(array $manifest, array $ids, bool $allTypes = false): array
+    /** Keep the editorial choice and the published body independent of reply order. */
+    public static function article(array $page): array
     {
-        if (!$ids) return [];
-        $pages = array_intersect_key($manifest['pages'], array_flip($ids));
-        if (count($pages) !== count($ids)) Input::bad('locked');
-        $assets = $targets = [];
-        foreach ($pages as $page) {
-            if (!$allTypes && $page['head'] === null) Input::bad('locked');
-            foreach ($page['refs'] as $ref) $targets[$ref['id']] = true;
-            foreach ($page['related'] as $id) $targets[$id] = true;
-            foreach ($page['components'] ?? [] as $blocks) {
-                foreach ($blocks as $block) if (isset($block['discussion'])) $targets[$block['discussion']] = true;
-            }
-            $assets += array_intersect_key($manifest['assets'], array_flip($page['assetIds']));
-        }
-        // Keep the original visibility dependencies even if a link later disappears.
-        $titles = array_intersect_key($manifest['titles'], $targets);
-        return compact('pages', 'assets', 'titles') + array_intersect_key($manifest, array_flip(['scopeTags','authors']));
+        $page['assetIds'] = $page['mainAssetIds'];
+        unset($page['replies'], $page['mainAssetIds']);
+        return $page;
     }
 
-    public static function restore(array $manifest, array $pins): array
+    private static function digest(array $source, array $manifest): string
     {
-        foreach ($pins['pages'] as $id => $page) {
-            if (!isset($manifest['pages'][$id])) throw new ApiError('publication_review_required');
-            foreach (['title','recommendation','editor'] as $field) {
-                if (isset($manifest['pages'][$id][$field])) $page[$field] = $manifest['pages'][$id][$field];
-                else unset($page[$field]);
-            }
-            $manifest['pages'][$id] = $page;
+        $files = [];
+        foreach ($source['assetIds'] as $id) $files[$id] = $manifest['assets'][$id] ?? null;
+        foreach ($source['borrowed'] ?? [] as $id => $fields) {
+            $target = $manifest['pages'][$id] ?? [];
+            if (isset($fields['title'])) $source['borrowed'][$id]['title'] = $target['title'] ?? $manifest['titles'][$id] ?? null;
+            if (isset($fields['summary'])) $source['borrowed'][$id]['summary'] = $target['info']['summary'] ?? '';
         }
-        $used = [];
-        foreach ($manifest['pages'] as $page) $used += array_flip($page['assetIds']);
-        $manifest['assets'] = array_intersect_key($pins['assets'] + $manifest['assets'], $used);
-        $manifest['titles'] = $pins['titles'] + $manifest['titles'];
-        foreach (['authors','scopeTags'] as $key) {
-            $manifest[$key] = array_values(array_unique([...$manifest[$key], ...$pins[$key]]));
-        }
-        if (count($manifest['assets']) > 150 || array_sum(array_column($manifest['assets'], 'bytes')) > 64 * 1024 * 1024
-            || count($manifest['titles']) > ExportPlan::MAX_REFERENCES || strlen(Input::json($manifest)) > ExportPlan::MAX_SOURCE_BYTES) {
-            throw new ApiError('export_scope_too_large', 422);
-        }
-        return $manifest;
+        return hash('sha256', Input::json([$source, $files]));
     }
 
     public static function basis(array $manifest): array
     {
-        $review = [];
+        $review = $replies = [];
         foreach ($manifest['pages'] as $id => $page) {
-            if ($page['head'] !== null) continue;
-            $files = array_intersect_key($manifest['assets'], array_flip($page['assetIds']));
-            $review[$id] = hash('sha256', Input::json([$page, $files]));
+            if ($page['head'] === null) {
+                $review[$id] = self::digest(self::article($page), $manifest);
+            }
+            // Preserve list order even when a JSON column canonicalizes object keys.
+            foreach ($page['replies'] as $reply) {
+                $replies[$id][] = [$reply['post'], self::digest($reply, $manifest)];
+            }
         }
-        return ['review' => $review, 'ids' => array_keys($manifest['pages']), 'links' => array_keys($manifest['titles'])];
+        ksort($replies, SORT_NUMERIC);
+        return compact('review', 'replies');
+    }
+
+    /** Both workers check the final proof. Only a matching automatic plan returns null. */
+    public static function reviewReason(array $schedule, array $actual, bool $guest): ?string
+    {
+        if (($schedule['approval'] ?? null) !== 'auto') return 'manual';
+        if (!$guest && $schedule['publicOnly']) return 'audience';
+        $approved = $schedule['approvedContent'] ?? null;
+        if (!$approved || !isset($approved['replies'], $approved['review'])) return 'unconfirmed';
+        if ($approved['replies'] !== $actual['replies']) return 'replies';
+        if ($schedule['target'] !== 'new' && !$schedule['follow'] && $approved['review'] != $actual['review']) {
+            return 'articles';
+        }
+        return null;
     }
 }

@@ -36,6 +36,7 @@ final readonly class PublicationPresets
     {
         foreach ($selection['chapters'] as &$section) {
             $section['entries'] = [];
+            unset($section['replies']);
             if (isset($section['rule'])) $section['rule']['exclude'] = [];
         }
         unset($section);
@@ -67,6 +68,7 @@ final readonly class PublicationPresets
         $tags = [];
         foreach ($selection['chapters'] as &$chapter) {
             $chapter['entries'] = [];
+            unset($chapter['replies']);
             if (empty($chapter['rule']['requiresTags'])) continue;
             $id = $chapter['id'];
             $ids = $bindings[$id] ?? [];
@@ -98,7 +100,7 @@ final readonly class PublicationPresets
         foreach ($chapters as $i => $raw) {
             $chapter = Input::object($raw, 'chapter');
             $chapter['entries'] = [];
-            unset($chapter['displayTags']);
+            unset($chapter['displayTags'], $chapter['replies']);
             if (isset($chapter['rule'])) {
                 $rule = Input::object($chapter['rule'], 'rule');
                 $required = Input::flag($rule['requiresTags'] ?? false, 'requiresTags');

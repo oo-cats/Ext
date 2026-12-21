@@ -59,15 +59,34 @@ final readonly class Corrections
         $linked = $rows->pluck('proposal_id')->filter()->all();
         $visible = $linked ? (new ProposalInbox($this->db))->visible($actor)->whereIntegerInRaw('id', $linked)->pluck('id')->flip() : [];
         $items = [];
+        $credits = ReaderIndex::replyCredits($this->db, $edition->id, $rows);
         foreach ($rows->take(20) as $row) {
             $items[] = ['id' => (string) $row->id, 'entry' => (string) $row->entry_id, 'anchor' => $row->target,
                 'context' => $row->context, 'message' => $row->message, 'createdAt' => Input::iso($row->created_at),
+                'replyCredit' => $credits[$row->target] ?? null,
                 'reply' => $row->reply, 'status' => $row->status, 'revision' => (int) $row->revision,
                 'proposalId' => isset($visible[$row->proposal_id]) ? (string) $row->proposal_id : null,
                 'resolved' => $links[$row->resolved_in] ?? null];
         }
         return ['canReview' => $review, 'canLinkProposal' => $actor->isAdmin(), 'items' => $items,
             'next' => $rows->count() > 20 ? (string) $rows[19]->id : null];
+    }
+
+    /** A change to a different post on the same page does not resolve this report. */
+    private static function sourceDigest(object $edition, object $report): ?string
+    {
+        foreach (Input::decode($edition->outline) as $chapter) {
+            foreach ($chapter['items'] as $item) {
+                if ((int) $item['id'] !== (int) $report->entry_id) continue;
+                if (!preg_match('/^doc-\d+-reply-(\d+)(?:-|$)/D', $report->target, $match)) return $item['digest'];
+                foreach ($item['replyDigests'] ?? [] as [$post, $digest]) {
+                    if ((string) $post === $match[1]) return $digest;
+                }
+                // Withdrawing the reported reply is also a correction.
+                return null;
+            }
+        }
+        throw new ApiError('correction_version_invalid', 422);
     }
 
     public function review(User $actor, string $id, array $body): array
@@ -84,6 +103,7 @@ final readonly class Corrections
         if (array_key_exists('proposalId', $body)) {
             if (!$actor->isAdmin()) throw new ApiError('permission_denied', 403);
             $proposal = $body['proposalId'] === null ? null : Input::id($body['proposalId'], 'proposalId');
+            if ($proposal && str_starts_with($row->target, 'doc-'.$row->entry_id.'-reply-')) Input::bad('proposalId');
             if ($proposal && !(new ProposalInbox($this->db))->visible($actor)
                 ->where(['id' => $proposal, 'discussion_id' => $row->entry_id])->exists()) Input::bad('proposalId');
             $update['proposal_id'] = $proposal;
@@ -92,11 +112,10 @@ final readonly class Corrections
             $number = Input::integer($body['number'] ?? null, 'number', (int) $edition->number + 1);
             $fixed = Editions::released($this->db)->where(['e.manuscript_id' => $edition->manuscript_id, 'e.number' => $number])->value('e.id');
             if (!$fixed) Input::bad('number', 'correction_version_invalid');
-            $this->editions->load($actor, $fixed);
-            $pages = $this->db->table('ext_wiki_edition_pages')->where('discussion_id', $row->entry_id)
-                ->whereIn('edition_id', [$edition->id, $fixed])->select('edition_id')->selectRaw('SHA2(CONCAT(html, bylines), 256) AS digest')
-                ->pluck('digest', 'edition_id');
-            if (!isset($pages[$fixed]) || $pages[$fixed] === $pages[$edition->id]) Input::bad('number', 'correction_version_invalid');
+            $next = $this->editions->load($actor, $fixed);
+            if (self::sourceDigest($edition, $row) === self::sourceDigest($next, $row)) {
+                Input::bad('number', 'correction_version_invalid');
+            }
             $update['resolved_in'] = $fixed;
         }
         $this->db->transaction(function () use ($actor, $edition, $corrections, $revision, $update): void {

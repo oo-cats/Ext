@@ -75,6 +75,7 @@ function structure(current, template, bindings = {}) {
     if (old) matched.push(old.title === title ? title : old.title + ' → ' + title);
     else added.push(title);
     const next = { ...pick(section, ['id', 'title', 'parentId', 'numbered']), entries: old?.entries || [] };
+    if (old?.replies) next.replies = old.replies;
     if (old?.displayTags) next.displayTags = old.displayTags;
     const rule = section.rule;
     if (rule) {
@@ -335,6 +336,7 @@ async function saveDefaults(host, part, proposal) {
       removed.map(c => c.title).join('、'))) return;
     source.chapters = current.chapters.map(c => {
       const next = { ...c, entries: [] };
+      delete next.replies;
       if (c.rule) next.rule = { ...c.rule, exclude: [] };
       return next;
     });
@@ -554,11 +556,13 @@ class Plan {
     return m('section.ExtDesk-stack.ExtDesk-inset', [
       m('strong', (s.target === 'reuse' ? '更新当前稿本' : '每期开新稿') + ' · ' + (s.approval === 'auto' ? '自动签发' : '人工确认')),
       m('small', '首期匹配 ' + p.total + ' 篇' + (p.guest == null ? '' : p.guest ? ' · 原帖对游客可见' : ' · 包含受限稿件')),
+      s.approval === 'auto' && m('small', '精选回复如有变化，校样将交由发布者确认。'),
       m('div', p.upcoming.map(row => m('.ExtDesk-manuscript', [
         m('strong', row.label), m('small', '截稿 ' + date(row.cutoffAt, s.zone)), m('small', '计划发行 ' + date(row.releaseAt, s.zone)),
       ]))),
       p.overflow && m('p.ExtBook-warning', '超出单册容量，请先调整自动收录规则。'),
-      button(this.plan.generation && !this.plan.mine ? '接管并启用计划' : '确认启用计划', () => this.action('enable'),
+      button(this.plan.generation && !this.plan.mine ? '接管并启用计划' :
+        this.plan.state === 'active' ? '更新出版计划' : '确认启用计划', () => this.action('enable'),
         !!this.host.dirty || p.overflow, 'Button--primary'),
     ]);
   }

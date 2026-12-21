@@ -1,0 +1,88 @@
+@media (max-width: 480px) {
+  .ExtCollect .ExtBook-actions > .Button,
+  .ExtReply-linked .ExtBook-actions > .Button { flex: 1 0 auto; }
+  .ExtCollect .ExtBook-actions > :first-child,
+  .ExtReply-linked .ExtBook-actions > :first-child { flex-basis: 100%; }
+}
+.ExtReply-picker[open] {
+  display: flex;
+  flex-direction: column;
+  width: 40rem;
+  max-width: calc(100vw - 2rem);
+  max-height: 85vh;
+  max-height: 85dvh;
+  padding: 0 1.25rem;
+}
+.ExtReply-picker header, .ExtReply-picker footer, .ExtReply-bar, .ExtReply-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ExtReply-picker header, .ExtReply-picker footer { padding-block: 12px; }
+.ExtReply-picker header h2 { flex: none; }
+.ExtReply-picker header > span {
+  flex: auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted-color);
+}
+.ExtReply-picker footer { border-top: 1px solid var(--book-line); }
+.ExtReply-picker footer > button:first-child { margin-inline-end: auto; }
+.ExtReply-picker .ExtDesk-tabs { margin-bottom: 10px; }
+.ExtReply-picker .ExtRead-search .Button { flex: none; }
+.ExtReply-body {
+  flex: auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ExtReply-body ol { list-style: none; margin: 0; padding: 0; }
+.ExtReply-body > p { text-align: center; padding-block: 16px; color: var(--muted-color); }
+.ExtReply-row { border-top: 1px solid var(--book-line); padding: 10px 8px; }
+.ExtReply-row:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+.ExtReply-row.is-picked { background: color-mix(in srgb, var(--primary-color) 7%, transparent); }
+.ExtReply-bar, .ExtReply-actions { flex-wrap: wrap; }
+.ExtReply-author { margin-inline-end: auto; }
+.ExtReply-bar .ExtReply-actions { margin-inline-start: auto; }
+.ExtReply-bar > input {
+  margin: 0;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--primary-color);
+  cursor: pointer;
+}
+.ExtReply-grip { display: inline-flex; align-items: center; gap: 6px; cursor: grab; color: var(--muted-color); }
+.ExtReply-actions { gap: 4px; }
+.ExtReply-actions .Button--link { padding-inline: 6px; }
+.ExtReply-actions .ExtBook-check { font-weight: 400; margin: 0; }
+.ExtReply-row p, .ExtReply-linked p { margin-block: 6px 2px; white-space: pre-wrap; line-height: 1.6; }
+.ExtReply-linked { display: grid; gap: 6px; padding-block: 12px; }
+.ExtDesk-editor .ExtReply-count { flex: none; font-size: 13px; padding-inline: 4px; }
+.ExtDesk-editor .ExtReply-autoTitle {
+  flex: auto;
+  min-width: 0;
+  color: var(--text-color);
+  margin-inline-start: 8px;
+}
+.ExtReply-autoTitle + small { flex: none; }
+.ExtDesk-editor .ExtReply-introduction { margin-top: 6px; }
+.ExtDesk-editor .ExtReply-introduction + .ExtDesk-lead { margin-block: 4px 8px; }
+@media (max-width: 767px) {
+  .ExtReply-picker[open] {
+    margin: auto 0 0;
+    width: 100%;
+    max-width: none;
+    height: 90dvh;
+    max-height: 100dvh;
+    padding: 0 12px env(safe-area-inset-bottom);
+    border-radius: 12px 12px 0 0;
+  }
+  .ExtReply-picker .Button { min-height: 40px; padding-inline: 8px; }
+  .ExtReply-picker footer { gap: 4px; }
+  .ExtReply-bar { gap: 5px; }
+  .ExtReply-row { padding-inline: 4px; }
+  .ExtReply-bar > input { width: 20px; height: 20px; }
+  .ExtReply-picker .ExtRead-search input { flex: 1 1 auto; }
+}

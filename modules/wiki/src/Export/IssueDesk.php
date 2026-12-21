@@ -56,7 +56,7 @@ final readonly class IssueDesk
         $issue = $this->plans->issue($actor,$this->plans->book($id),$mid,false,true);
         $draft = Input::decode($issue->draft);
         $selection = self::restrict($draft['selection'],$access);
-        $result = $this->sources->issueSelection($actor,$selection,$issue,$draft['lockedAuto'] ?? []);
+        $result = $this->sources->editorSelection($actor, $draft, $issue, $access);
         $auto = [];
         foreach ($result['origins'] as $entry=>$chapter) {
             $auto[$chapter][] = ['id'=>(string)$entry,'title'=>$result['titles'][$entry] ?? '不可用'];
@@ -66,10 +66,12 @@ final readonly class IssueDesk
         $error = $issue->error;
         if (count($result['titles']) !== $result['total']) $error = 'export_access_changed';
         return ['id'=>(string)$mid,'catalogueId'=>(string)$id,'title'=>$selection['title'],'selection'=>$selection,
+            'refreshPostIds' => $full ? ($draft['refreshPostIds'] ?? []) : [],
             'automaticEntries'=>$auto,'label'=>$issue->label,'issueDate'=>$issue->issue_date,
             'issued'=>$issue->last_number>0,'number'=>$issue->last_number+1,'planned'=>$issue->slot_key !== null, 'windowStart'=>$date($issue->starts_at),'windowEnd'=>$date($issue->cutoff_at),
             'version'=>(int)$issue->version,'revisionId'=>(int)$issue->head_id,
             'warnings'=>$full && $issue->proof_id ? ($draft['warnings'] ?? []) : [],
+            'reviewReason' => $full && $issue->proof_id ? ($draft['reviewReason'] ?? null) : null,
             'state'=>$issue->state,'auto'=>(bool)$issue->automatic,'note'=>$full ? $issue->note : '','error'=>$error,
             'proofId'=>$full ? $issue->proof_id : null,'editionId'=>$issue->current_id,
             'cutoffAt'=>Input::iso($issue->cutoff_at),'releaseAt'=>Input::iso($issue->release_at),
@@ -82,12 +84,11 @@ final readonly class IssueDesk
         $rights = $this->grants->requireDraft($actor,$id);
         $issue = $this->plans->issue($actor,$this->plans->book($id),$mid);
         $draft = Input::decode($issue->draft);
-        $selection = self::restrict($draft['selection'],$rights);
-        $result = $this->sources->issueSelection($actor,$selection,$issue,$draft['lockedAuto'] ?? []);
+        $result = $this->sources->editorSelection($actor, $draft, $issue, $rights);
         if ($result['overflow']) throw new ApiError('export_scope_too_large',422);
         if (!$rights['edit'] && !$rights['publish']) {
             $issue->current_id = null;
-            $issue->frozen = null;
+            // Keep the locked sources. Only the comparison with the full current edition is private.
         }
         return $this->books->preview($actor,$issue,$result['selection'],$body,
             fn () => $this->snapshot($actor,$issue,$result['selection'])[0]);
@@ -148,10 +149,6 @@ final readonly class IssueDesk
         $this->discard($book,$issue);
         $note = Input::text($options['note'] ?? $issue->note,'note',500,true);
         $draft = ['selection'=>$selection];
-        $refresh = Input::list($options['refresh'] ?? [],'refresh',150);
-        $draft['refresh'] = array_values(array_unique([...($oldDraft['refresh'] ?? []),
-            ...array_map(static fn ($key)=>(int)Input::id($key,'refresh'),$refresh)]));
-        $draft['refresh'] = array_values(array_intersect($draft['refresh'], BookOutline::ids($selection)));
         $meta = [];
         if (isset($options['label'])) $meta['label'] = trim(Input::text($options['label'],'label',150,true));
         if (!$issue->last_number && array_key_exists('issueDate',$options)) $meta['issue_date'] = Manuscripts::date($options['issueDate']);
@@ -176,6 +173,22 @@ final readonly class IssueDesk
                 if ($previous === $rule) $draft['lockedAuto'][$id] = $oldDraft['lockedAuto'][$id];
             }
         }
+        $this->sources->validateChanges($actor, $issue, $oldDraft, $draft, $meta, $rights);
+        $explicit = array_key_exists('refreshPostIds', $options);
+        $refresh = $explicit ? Input::list($options['refreshPostIds'], 'refreshPostIds', ExportPlan::MAX_REFERENCES)
+            : ($oldDraft['refreshPostIds'] ?? []);
+        if ($refresh) {
+            $scope = $rights['edit'] ? $rights : ['publish' => false] + $rights;
+            $resolved = $this->sources->editorSelection($actor, $draft, (object) ($meta + (array) $issue), $scope);
+            $keep = PostSources::refresh($resolved, $refresh, $explicit);
+            if (!$rights['edit']) {
+                // A chapter editor can prune removed sources, never another editor's pending refreshes.
+                $previous = $this->sources->editorSelection($actor, $oldDraft, $issue, $scope);
+                $local = PostSources::refresh($previous, $refresh, false);
+                $keep = array_diff($refresh, array_diff($local, $keep));
+            }
+            $draft['refreshPostIds'] = array_values($keep);
+        }
         $head = $this->history->publish(self::KIND,(string)$issue->id,$draft + compact('note') + $meta,$actor->id);
         $this->db->table(IssuePlans::TABLE)->where('id',$issue->id)->update($meta + [
             'version'=>$issue->version+1,'head_id'=>$head,'title'=>$selection['title'],'state'=>'editing','error'=>null,
@@ -191,7 +204,7 @@ final readonly class IssueDesk
 
     public function save(User $actor, int $id, int $mid, array $body): array
     {
-        Input::fields($body,['version','revisionId','requestId','selection','note','refresh','issueDate','label','windowStart','windowEnd','removals'],
+        Input::fields($body,['version','revisionId','requestId','selection','note','refreshPostIds','issueDate','label','windowStart','windowEnd','removals'],
             ['version','revisionId','selection','requestId']);
         $rights = $this->grants->requireDraft($actor,$id);
         if (!$rights['edit'] && !$rights['chapters']) throw new ApiError('permission_denied',403);
@@ -201,11 +214,11 @@ final readonly class IssueDesk
             $access = $this->grants->access($actor,$id,true);
             $current = Input::decode($issue->draft)['selection'];
             $expected = Input::integer($body['revisionId'],'revisionId',1,PHP_INT_MAX);
-            $options = array_intersect_key($body,array_flip(['note','refresh','issueDate','label','windowStart','windowEnd','removals']));
+            $options = array_intersect_key($body,array_flip(['note','refreshPostIds','issueDate','label','windowStart','windowEnd','removals']));
             $candidate = BookOutline::normalize(Input::object($body['selection'],'selection'));
             $base = $current;
             if ($issue->head_id !== $expected) {
-                if ($issue->state !== 'editing' || $issue->locked_at || $issue->proof_id || !empty($options['refresh'])) {
+                if ($issue->state !== 'editing' || $issue->locked_at || $issue->proof_id || !empty($options['refreshPostIds'])) {
                     throw new ApiError('issue_conflict',409);
                 }
                 $base = $this->history->get(self::KIND,(string)$mid,$expected)['snapshot']['selection'];
@@ -238,27 +251,18 @@ final readonly class IssueDesk
     {
         $draft = Input::decode($issue->draft);
         $old = Input::decode($issue->frozen);
-        $ids = BookOutline::ids($selection);
         $source = $selection;
         unset($source['cover']);
         $source['approvedTemplate'] = Input::decode($issue->template);
         $hash = hash('sha256',Input::json($source));
         if ($old && $issue->locked_at && !empty($draft['frozenHash']) &&
-            $draft['frozenHash'] === $hash && empty($draft['refresh'])) {
+            $draft['frozenHash'] === $hash && empty($draft['refreshPostIds'])) {
             $manifest = $old;
         } else {
-            $manifest = $this->db->transaction(fn () => $this->jobs->freeze($actor,$source));
-            if ($old && $issue->locked_at) {
-                $pins = array_diff(array_intersect($ids,array_keys($old['pages'])),$draft['refresh'] ?? []);
-                if ($pins) {
-                    $saved = PublicationContent::pin($old,$pins,true);
-                    foreach ($pins as $id) {
-                        $page = $manifest['pages'][$id];
-                        $manifest['pages'][$id]['title'] = str_replace($page['originalTitle'],$old['pages'][$id]['originalTitle'],$page['title']);
-                    }
-                    $manifest = PublicationContent::restore($manifest,$saved);
-                }
-            }
+            $baseline = $issue->locked_at ? $old : [];
+            $manifest = $this->db->transaction(fn () => $this->jobs->freeze(
+                $actor, $source, $baseline, $draft['refreshPostIds'] ?? []
+            ));
         }
         $this->jobs->authorizeManifest($actor,$manifest);
         $manifest['title'] = $selection['title'];
@@ -282,7 +286,7 @@ final readonly class IssueDesk
         $selection = $resolved['selection'];
         [$manifest,$hash] = $this->snapshot($actor,$issue,$selection);
         $draft['lockedAuto'] = self::lockedAuto($draft['selection'], $manifest['chapters']);
-        $draft['refresh'] = [];
+        $draft['refreshPostIds'] = [];
         $draft['frozenHash'] = $hash;
         $this->db->transaction(function () use ($issue,$manifest,$draft): void {
             $this->verifyClaim($issue);

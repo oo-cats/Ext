@@ -1,4 +1,4 @@
-export default function createBookEditor(Design, Proof, Plan) {
+export default function createBookEditor(Design, Proof, Plan, Replies) {
   const editions = () => window.ExtWikiEditions;
   const { reg } = flarum;
   const action = (label, onclick, disabled = false, style = '') =>
@@ -15,6 +15,7 @@ export default function createBookEditor(Design, Proof, Plan) {
   const interrupted = new WeakMap();
   const desk = () => window.ExtEditorial;
   const failure = e => desk().failure(e);
+  const sameIds = (a, b) => a.size === b.size && [...a].every(id => b.has(id));
   const types = [['post', '普通帖'], ['wiki', 'Wiki'], ['article', '共编文章'], ['music.playlist', '歌单']];
   const rule = ids => ({ tagIds: ids.map(String), collect: 'suggest', types: [], window: 'all', children: false, order: 'created', exclude: [] });
   const tabs = [['content', '内容'], ['design', '样式'], ['settings', '设置'], ['history', '历史']];
@@ -97,7 +98,7 @@ export default function createBookEditor(Design, Proof, Plan) {
       if (!this.book) return false;
       // Layout controls and polling redraw frequently. Only compare articles after editing the outline.
       this.chaptersDirty ??= this.savedChapters !== JSON.stringify(this.chapters);
-      return this.chaptersDirty || !!this.refresh.size || this.savedMeta !== JSON.stringify(this.meta) ||
+      return this.chaptersDirty || !sameIds(this.refresh, this.savedRefresh) || this.savedMeta !== JSON.stringify(this.meta) ||
         this.note !== this.savedNote || this.savedOptions !== this.optionsSnapshot();
     }
     editField(item, field, value) {
@@ -153,7 +154,8 @@ export default function createBookEditor(Design, Proof, Plan) {
       this.removals = new Map();
       this.removal = null;
       this.note = this.savedNote = data.note || '';
-      this.refresh = new Set();
+      this.refresh = new Set(data.refreshPostIds);
+      this.savedRefresh = new Set(this.refresh);
       this.undos.length = 0;
       this.summary = this.correcting = this.conflict = this.stale = false;
       if (!this.active) this.selectionId = (this.chapters.find(c => this.can(c)) || this.chapters[0])?.id;
@@ -238,7 +240,7 @@ export default function createBookEditor(Design, Proof, Plan) {
       const removals = refresh && new Map(this.removals);
       const selected = this.selected;
       fn();
-      if (prior === snapshot()) return;
+      if (prior === snapshot() && (!refresh || sameIds(refresh, this.refresh))) return;
       if (refresh) this.chaptersDirty = this.invalidTitles = undefined;
       if (this.undos.length === 30) this.undos.shift();
       this.undos.push({ keys, prior, refresh, removals, selected });
@@ -266,20 +268,29 @@ export default function createBookEditor(Design, Proof, Plan) {
       const seq = ++this.sequence;
       clearTimeout(this.debounce);
       this.searching = true;
-      this.next = this.results = null;
+      this.next = this.results = this.linkedReply = null;
       this.issue = null;
       this.debounce = setTimeout(async () => {
         try {
-          const target = term.trim().match(/\/d\/([1-9]\d*)(?:-[^/?#]*)?\/([1-9]\d*)(?:[/?#]|$)/);
+          const target = Replies.parseLink(term.trim());
           const params = new URLSearchParams({ q: target ? '#' + target[1] : term.trim() });
           if (this.tags.length) params.set('tagIds', this.tags.join(','));
           if (this.children) params.set('children', '1');
           if (before) params.set('before', before);
           const res = await editions().request(this.path + '/sources?' + params);
-          if (seq === this.sequence) {
+          if (target && Number(target[2]) > 1 && res.items.length && seq === this.sequence) {
+            const row = res.items[0];
+            const data = await desk().replies(this.id, this.selected || 'main', row.id, { number: target[2] });
+            if (seq !== this.sequence || this.gone) return;
+            if (!data.items.length) {
+              this.issue = '找不到这个楼层，或你没有阅读权限。';
+              return;
+            }
+            this.linkedReply = data.items[0];
+          }
+          if (seq === this.sequence && !this.gone) {
             this.results = res.items;
             this.next = res.next;
-            this.linkedReply = Number(target?.[2]) > 1 ? target[2] : null;
           }
         } catch (e) { if (seq === this.sequence) this.issue = failure(e); }
         finally { if (seq === this.sequence) this.searching = false; if (!this.gone) m.redraw(); }
@@ -366,7 +377,7 @@ export default function createBookEditor(Design, Proof, Plan) {
         await app.composer.show();
       } catch { note('error', '无法打开编辑器。'); }
     }
-    add(items) {
+    add(items, reply) {
       if (this.locked || this.busy || (this.active && !this.can(this.active))) return;
       const selected = new Set(this.chapters.flatMap(c => c.entries.map(e => String(e.id))));
       const fresh = [...new Map(items.filter(i => !selected.has(String(i.id))).map(i => [String(i.id), i])).values()];
@@ -387,8 +398,40 @@ export default function createBookEditor(Design, Proof, Plan) {
         for (const item of fresh) {
           this.titles[item.id] = item.title;
           target.entries.push(entry(item.id));
+          if (reply) this.appendReply(target, item.id, reply);
         }
       });
+    }
+    appendReply(chapter, discussion, reply) {
+      const ids = chapter.replies?.[discussion] || [];
+      if (!ids.includes(reply.id)) Replies.write(chapter, discussion, [...ids, reply.id]);
+    }
+    clearReplies(c, id) {
+      for (const post of c.replies?.[id] || []) this.refresh.delete(post);
+      Replies.write(c, id, []);
+    }
+    removeEntry(c, id) {
+      this.refresh.delete(this.data.firstPostIds?.[id]);
+      this.clearReplies(c, id);
+    }
+    chooseReplies(chapter, item, trigger, selected = false) {
+      this.replyPicker = {
+        chapter, discussion: String(item.id), title: item.title || this.titles[item.id] || '#' + item.id,
+        editor: this, trigger, selected, close: () => this.replyPicker = null,
+      };
+    }
+    latest(id) {
+      const post = this.data.firstPostIds?.[id];
+      if (!post || !this.data.lockedAt || !this.access.edit) return;
+      return m('label.ExtBook-check', [m('input[type=checkbox]', {
+        checked: this.refresh.has(post), onchange: e => e.target.checked ? this.refresh.add(post) : this.refresh.delete(post),
+      }), '采用最新首帖']);
+    }
+    replyCount(c, item, enabled) {
+      const count = c.replies?.[item.id]?.length;
+      if (!count) return;
+      return enabled ? action(count + ' 条回复', e => this.chooseReplies(c, item, e.currentTarget, true), false, 'Button--link ExtReply-count')
+        : m('small.ExtReply-count', count + ' 条回复');
     }
     newGroup(parent) {
       const item = group('新栏目', parent?.id);
@@ -423,6 +466,7 @@ export default function createBookEditor(Design, Proof, Plan) {
     move(from, index, to, dest) {
       if (!this.can(from) || !this.can(to) || !from?.entries[index] || !to) return;
       this.change(() => {
+        if (from !== to && !Replies.move(from, to, from.entries[index].id)) return;
         const [item] = from.entries.splice(index, 1);
         to.entries.splice(dest, 0, item);
         this.selected = to.id;
@@ -436,8 +480,9 @@ export default function createBookEditor(Design, Proof, Plan) {
           ? await editions().request(this.path + '/chapter-impact?chapter=' + encodeURIComponent(c.id))
           : { chapter: c.id, assignments: 0, candidates: 0 };
         if (this.gone || !this.chapters.includes(c)) return;
-        this.removal = { impact, title: c.title, automatic, rule: !!c.rule };
-        if (!impact.assignments && !impact.candidates && !c.rule) this.removeChapter();
+        const replies = Object.values(c.replies || {}).reduce((sum, ids) => sum + ids.length, 0);
+        this.removal = { impact, title: c.title, automatic, replies, rule: !!c.rule };
+        if (!impact.assignments && !impact.candidates && !c.rule && !replies) this.removeChapter();
       } catch (e) { if (!this.gone) note('error', failure(e)); }
       finally { this.busy = false; if (!this.gone) m.redraw(); }
     }
@@ -449,6 +494,8 @@ export default function createBookEditor(Design, Proof, Plan) {
       if (attached && !choice) return;
       this.change(() => {
         if (attached) this.removals.set(chapter, { chapter, stamp, target, title });
+        const removed = this.chapters.find(c => c.id === chapter);
+        for (const id of Object.keys(removed?.replies || {})) this.clearReplies(removed, id);
         this.book.chapters = this.chapters.filter(c => c.id !== chapter);
         if (this.selected === chapter) this.selected = target ?? this.chapters[0]?.id;
       });
@@ -466,6 +513,7 @@ export default function createBookEditor(Design, Proof, Plan) {
         m('h2#ExtBook-remove', '移除「' + row.title + '」'),
         row.warning && m('strong.ExtBook-warning[role=alert]', row.warning),
         row.rule && m('span', '将移除本栏选稿规则' + (row.automatic ? '及自动收录的 ' + row.automatic + ' 篇文章' : '') + '。'),
+        row.replies > 0 && m('span', '将同时移除 ' + row.replies + ' 条精选回复。'),
         attached && [
           m('span', '约稿 ' + assignments + ' 份（已交 ' + submitted + ' 份） · 共享待选 ' + candidates + ' 篇'),
           m('label', ['约稿与共享待选', m('select.FormControl', {
@@ -484,17 +532,47 @@ export default function createBookEditor(Design, Proof, Plan) {
         ]),
       ]));
     }
+    pendingSources() {
+      if (this.chaptersDirty === false) return { refresh: this.refresh };
+      const { owners } = this.placements();
+      // Only prune visible entries that left the outline. The server may hold other refresh requests.
+      const dropped = new Set();
+      for (const rows of Object.values(this.data.automaticEntries || {})) {
+        for (const { id } of rows) if (!owners.has(String(id))) dropped.add(this.data.firstPostIds?.[id]);
+      }
+      let saved;
+      for (const chapter of this.chapters) {
+        for (const [id, ids] of Object.entries(chapter.replies || {})) {
+          if (owners.get(id) === chapter) continue;
+          saved ??= new Map(JSON.parse(this.savedChapters).map(c => [c.id, c.replies]));
+          if (!Replies.retained(saved.get(chapter.id)?.[id], ids)) {
+            const title = this.titles[id] || '#' + id;
+            return { error: '「' + title + '」已不在「' + chapter.title + '」中。请先恢复篇目或撤销新增、重排的回复。修改已保留。' };
+          }
+          for (const post of ids) dropped.add(post);
+        }
+      }
+      // A second chapter can hold a dormant selection for the same discussion.
+      for (const [id, chapter] of owners) {
+        for (const post of chapter.replies?.[id] || []) dropped.delete(post);
+      }
+      return { refresh: new Set([...this.refresh].filter(post => !dropped.has(post))) };
+    }
     async save(preview = false) {
       if (this.busy) return;
-      if (this.dirty && this.data.proofId && this.data.state === 'ready' &&
+      const dirty = this.dirty;
+      const { refresh, error } = this.pendingSources();
+      if (error) return note('warning', error);
+      if (dirty && this.data.proofId && this.data.state === 'ready' &&
         !confirm('保存后旧校样将失效，需重新制作。继续保存吗？')) return;
       let saved = false;
       this.busy = true;
       try {
-        if (this.dirty) {
+        if (dirty) {
           const body = { version: this.data.version, revisionId: this.revision, selection: this.book };
           if (this.access.edit) {
-            Object.assign(body, { refresh: [...this.refresh], note: this.note });
+            body.note = this.note;
+            if (!sameIds(refresh, this.savedRefresh)) body.refreshPostIds = [...refresh];
             if (this.removals.size) {
               const kept = new Set(this.chapters.map(c => c.id));
               body.removals = [...this.removals.values()].filter(r => !kept.has(r.chapter))
@@ -539,7 +617,7 @@ export default function createBookEditor(Design, Proof, Plan) {
         if (!this.gone) note('error', (saved ? '稿本已保存，试读失败。' : '') + failure(e));
       } finally { this.busy = false; if (!this.gone) m.redraw(); }
     }
-    async sample(item) {
+    async sample(item, replies = false) {
       if (this.busy) return;
       this.busy = true;
       try {
@@ -551,7 +629,12 @@ export default function createBookEditor(Design, Proof, Plan) {
           this.samples.set(key, result.sample);
         }
         this.proofItem = item;
-        this.afterRender = () => document.querySelector('.ExtBook-sample h3')?.focus();
+        this.afterRender = () => {
+          const sample = document.querySelector('.ExtBook-sample');
+          const target = replies && sample?.querySelector('[id^="doc-' + key + '-reply-"]');
+          if (target) target.scrollIntoView({ block: 'center' });
+          else sample?.querySelector('h3')?.focus();
+        };
       } catch (e) {
         if (Number(e.status) === 409) this.summary = null;
         if (!this.gone) note('error', failure(e));
@@ -677,20 +760,38 @@ export default function createBookEditor(Design, Proof, Plan) {
             () => this.write(tag), false, 'Button--link')),
           candidates.length > 1 && action('收录本页', () => this.add(candidates), this.searching, 'Button--link'),
         ]),
-        !this.searching && this.linkedReply && m('small', '链接指向 #' + this.linkedReply + '，可以改收首帖或邀请作者另写一篇。'),
         m('.ExtBook-result[role=status]', this.searching ? '正在查找…' : this.issue || (
           this.results?.length ? this.results.map(item => {
             const owner = owners.get(String(item.id));
+            if (this.linkedReply) return this.linkedChoice(item, owner);
             return m('.ExtBook-resultItem', { key: item.id }, [
               m('a', { href: app.route('discussion', { id: item.id }), target: '_blank', rel: 'noopener' }, item.title),
               owner ? tool('定位已收录篇目', 'check', () => this.showDirectory(owner, item.id))
-                : this.linkedReply ? action('改收首帖', () => this.add([item]), false, 'Button--link')
                 : tool('收录「' + item.title + '」', 'plus', () => this.add([item])),
             ]);
           }) : '没有匹配的文章。'
         )),
         this.next && action('下一页', () => this.search(this.term, this.next), this.searching),
         ],
+      ]);
+    }
+    linkedChoice(item, owner) {
+      const reply = this.linkedReply;
+      const picked = owner?.replies?.[item.id]?.includes(reply.id);
+      return m('section.ExtReply-linked', { key: item.id }, [
+        m('strong', item.title),
+        m('small', '第 ' + reply.number + ' 楼 · ' + (reply.author || '匿名')),
+        m('p', reply.excerpt),
+        m('.ExtBook-actions', owner ? [
+          action(picked ? '已收录，定位篇目' : '加入精选回复', () => {
+            if (!picked) this.change(() => this.appendReply(owner, item.id, reply));
+            this.showDirectory(owner, item.id);
+          }, !picked && !this.can(owner), 'Button--primary'),
+          m('small', '已收首帖 · ' + owner.title),
+        ] : [
+          action('收录首帖和这条回复', () => this.add([item], reply), false, 'Button--primary'),
+          action('只收首帖', () => this.add([item]), false, 'Button--link'),
+        ]),
       ]);
     }
     titleField(item, label, attrs = {}) {
@@ -727,6 +828,7 @@ export default function createBookEditor(Design, Proof, Plan) {
           m('a.Button.Button--link.Button--icon', { href: app.route('discussion', { id: item.id }), target: '_blank', rel: 'noopener',
             title: '查看原帖 · ' + title, 'aria-label': '查看原帖 · ' + title }, m('i.far.fa-file-alt')),
           this.titleField(item, '刊内标题 · ' + title, { placeholder: title, disabled: !enabled }),
+          this.replyCount(c, item, enabled),
           enabled && tool('篇目操作', 'ellipsis-h', () => this.more = this.more === item.id ? null : item.id),
         ]),
         this.more === item.id && enabled && m('.ExtBook-options', [
@@ -737,12 +839,12 @@ export default function createBookEditor(Design, Proof, Plan) {
           item.recommendation && m('label.ExtBook-check', [m('input[type=checkbox]', {
             checked: !!item.credit, onchange: e => this.editField(item, 'credit', e.target.checked),
           }), '署上编者姓名']),
-          this.data.lockedAt && this.access.edit && m('label.ExtBook-check', [m('input[type=checkbox]', {
-            checked: this.refresh.has(item.id), onchange: e => e.target.checked ? this.refresh.add(item.id) : this.refresh.delete(item.id),
-          }), '改用最新原稿']),
+          this.latest(item.id),
+          action('选择回复', e => this.chooseReplies(c, item, e.currentTarget)),
           action(this.dirty ? '先保存再移稿' : '移至其他稿本…', event => {
             desk().move(this.id, c.id, event.currentTarget, target => {
-              if (!confirm('移入「' + desk().caption(target) + '」的同一栏目？')) return false;
+              const count = c.replies?.[item.id]?.length;
+              if (!confirm('将本篇' + (count ? '及 ' + count + ' 条精选回复' : '') + '移入「' + desk().caption(target) + '」的同一栏目？')) return false;
               this.transfer(item, target);
               return true;
             });
@@ -753,9 +855,54 @@ export default function createBookEditor(Design, Proof, Plan) {
           }, targets.map(g => option(g.id, g.title))),
           tool('上移篇目', 'arrow-up', () => this.move(c, i, c, i - 1), i === 0),
           tool('下移篇目', 'arrow-down', () => this.move(c, i, c, i + 1), i === c.entries.length - 1),
-          tool('从目录撤下', 'minus', () => this.change(() => { c.entries.splice(i, 1); this.refresh.delete(item.id); })),
+          tool('从目录撤下', 'minus', () => this.change(() => { c.entries.splice(i, 1); this.removeEntry(c, item.id); })),
           action('查找出链', () => this.related({ entryId: item.id, depth: 1 }), false, 'Button--link'),
         ]),
+      ]);
+    }
+    drawAutomatic(c, item, enabled) {
+      return m('.ExtBook-entry', { id: 'book-entry-' + item.id, tabindex: -1, key: item.id }, [
+        m('.ExtBook-row', [
+          m('a.ExtReply-autoTitle', { href: app.route('discussion', { id: item.id }), target: '_blank', rel: 'noopener' }, item.title),
+          m('small', '自动收录'),
+          this.replyCount(c, item, enabled),
+          enabled && tool('篇目操作', 'ellipsis-h', () => this.more = this.more === item.id ? null : item.id),
+        ]),
+        this.more === item.id && enabled && m('.ExtBook-options', [
+          action('选择回复', e => this.chooseReplies(c, item, e.currentTarget)),
+          this.latest(item.id),
+          action('固定到本栏', () => { this.selected = c.id; this.add([item]); }),
+          action('排除本篇', () => this.change(() => {
+            c.rule.exclude.push(String(item.id));
+            this.removeEntry(c, item.id);
+          }), false, 'Button--link'),
+        ]),
+      ]);
+    }
+    async restoreEntry(c, id) {
+      if (this.busy) return;
+      this.busy = true;
+      try {
+        const page = await editions().request(this.path + '/sources?q=%23' + id);
+        if (this.gone || !this.chapters.includes(c)) return;
+        const item = page.items.find(item => item.id === id);
+        if (!item) return note('warning', '原帖已不可用。可保留选择，也可清除。');
+        this.selected = c.id;
+        this.busy = false;
+        this.add([item]);
+      } catch (e) { if (!this.gone) note('error', failure(e)); }
+      finally { this.busy = false; if (!this.gone) m.redraw(); }
+    }
+    inactiveReplies(c, owners, enabled) {
+      const ids = Object.keys(c.replies || {}).filter(id => owners.get(id) !== c);
+      if (!ids.length) return;
+      return m('details.ExtDesk-lead', [
+        m('summary', '本次未入选 · ' + ids.length + ' 篇保留了回复选择'),
+        m('div', ids.map(id => m('.ExtBook-resultItem', { key: id }, [
+          m('span', (this.titles[id] || '#' + id) + ' · ' + c.replies[id].length + ' 条回复'),
+          enabled && !owners.has(id) && action('固定到本栏', () => this.restoreEntry(c, id)),
+          enabled && action('清除', () => this.change(() => this.clearReplies(c, id)), false, 'Button--link'),
+        ]))),
       ]);
     }
     displayTags(c) {
@@ -763,7 +910,7 @@ export default function createBookEditor(Design, Proof, Plan) {
       const names = c.displayTags?.map(id => app.store.getById('tags', String(id))?.name() || '#' + id) || [];
       return action('展示标签' + (names.length ? ' · ' + names.join('、') : ''), () => this.tagsPicker(false, c), false, 'Button--link');
     }
-    chapter(c, depth, targets, automatic, siblings, hasChildren) {
+    chapter(c, depth, targets, automatic, siblings, hasChildren, owners) {
       const enabled = this.can(c) && !this.locked;
       const selected = this.selected === c.id;
       const count = c.entries.length + automatic.length;
@@ -803,12 +950,8 @@ export default function createBookEditor(Design, Proof, Plan) {
           ],
         ]),
         !collapsed && m('div', c.entries.map((item, i) => this.drawEntry(c, item, i, targets))),
-        !collapsed && m('div', automatic.map(item => m('.ExtBook-resultItem', { id: 'book-entry-' + item.id, tabindex: -1, key: item.id }, [
-          m('a', { href: app.route('discussion', { id: item.id }), target: '_blank', rel: 'noopener' }, item.title),
-          m('small', '自动收录'),
-          enabled && tool('固定到本栏', 'thumbtack', () => { this.selected = c.id; this.add([item]); }),
-          enabled && tool('排除本篇', 'minus', () => this.change(() => (c.rule.exclude ??= []).push(String(item.id)))),
-        ]))),
+        !collapsed && m('div', automatic.map(item => this.drawAutomatic(c, item, enabled))),
+        !collapsed && c.replies && this.inactiveReplies(c, owners, enabled),
         c.rule && m('small.ExtBook-tip', this.savedRules.get(c.id) !== JSON.stringify(c.rule)
           ? '规则已变更，保存后刷新匹配结果。' : c.rule.collect === 'auto'
           ? '按规则收录，手选优先。固定后可改题、推荐和排序。' : '按规则推荐，采用后才会进入目录。'),
@@ -853,15 +996,12 @@ export default function createBookEditor(Design, Proof, Plan) {
         ],
       ];
     }
-    content() {
-      const owners = new Map(), levels = new Map(), groups = new Map(), targets = [];
+    placements() {
+      const owners = new Map();
       for (const c of this.chapters) {
         for (const item of c.entries) owners.set(String(item.id), c);
-        if (this.can(c)) targets.push(c);
-        if (!groups.has(c.parentId)) groups.set(c.parentId, []);
-        groups.get(c.parentId).push(c);
       }
-      // Resolve each automatic entry once, after all manual placements have taken priority.
+      // The server owns membership. Reflect only pending manual placements and local exclusions here.
       const automatic = new Map();
       for (const c of this.chapters) {
         if (c.rule?.collect !== 'auto') continue;
@@ -875,6 +1015,16 @@ export default function createBookEditor(Design, Proof, Plan) {
         }
         automatic.set(c.id, rows);
       }
+      return { owners, automatic };
+    }
+    content() {
+      const { owners, automatic } = this.placements();
+      const levels = new Map(), groups = new Map(), targets = [];
+      for (const c of this.chapters) {
+        if (this.can(c)) targets.push(c);
+        if (!groups.has(c.parentId)) groups.set(c.parentId, []);
+        groups.get(c.parentId).push(c);
+      }
       const picker = this.writable && !this.locked;
       return m('.ExtBook-columns.ExtBook-work', { className: picker && this.inPicker ? 'is-picking' : '' }, [
         m('.ExtBook-outline', [
@@ -885,11 +1035,14 @@ export default function createBookEditor(Design, Proof, Plan) {
               app.tagList && tool('按标签建栏', 'tags', () => this.tagsPicker(false, null, true)),
             ],
           ]),
-          this.access.edit && !this.locked && m('details.ExtDesk-lead', [
-            m('summary', '导言、编号与预设'),
-            m('textarea.FormControl[rows=3][maxlength=2000][aria-label=刊首导言][placeholder=刊首导言（可选）]', {
+          this.access.edit && !this.locked && m('details.ExtDesk-lead.ExtReply-introduction', [
+            m('summary', this.book.introduction?.trim() ? '编者按' : '写编者按'),
+            m('textarea.FormControl[rows=4][maxlength=2000][aria-label=编者按][placeholder=写给整册读者的话，位于目录之前]', {
               value: this.book.introduction || '', oninput: e => this.book.introduction = e.target.value,
             }),
+          ]),
+          this.access.edit && !this.locked && m('details.ExtDesk-lead', [
+            m('summary', '编号与预设'),
             m('.ExtDesk-fields.ExtDesk-numbering', [
               m('label', ['目录编号', m('select.FormControl', { value: this.book.numbering, onchange: e => this.book.numbering = e.target.value },
                 [option('none', '不编号'), option('continuous', '全书连续'), option('chapter', '按章编号')])]),
@@ -901,7 +1054,7 @@ export default function createBookEditor(Design, Proof, Plan) {
           this.chapters.length ? m('div', this.chapters.map(c => {
             const depth = c.parentId ? (levels.get(c.parentId) || 0) + 1 : 0;
             levels.set(c.id, depth);
-            return this.chapter(c, depth, targets, automatic.get(c.id) || [], groups.get(c.parentId), groups.has(c.id));
+            return this.chapter(c, depth, targets, automatic.get(c.id) || [], groups.get(c.parentId), groups.has(c.id), owners);
           })) : m('p.ExtBook-empty', '直接收录第一篇文章，或先添加栏目。'),
         ]),
         picker && this.picker(owners, targets),
@@ -965,15 +1118,14 @@ export default function createBookEditor(Design, Proof, Plan) {
     }
     proof() {
       const s = this.summary;
-      const changes = s.changes;
+      const entries = s.outline.flatMap(c => c.items);
+      const byId = new Map(entries.map(item => [String(item.id), item]));
       return m('section.ExtBook-proof', [
         m('h2[tabindex=-1]', s.publishing ? '发布前核对' : '网页试读'),
         m('p', [s.title || this.book.title, s.number && ' · 第 ' + s.number + ' 版', ' · ',
-          s.outline.reduce((n, c) => n + c.items.length, 0) + ' 篇', s.credits ? ' · ' + s.credits + ' 处署名或来源' : '']),
+          entries.length + ' 篇 · ' + (s.replyCount || 0) + ' 条精选回复', s.credits ? ' · ' + s.credits + ' 处署名或来源' : '']),
         this.book.accessTags?.length > 0 && m('p', '阅读需同时可见 · ' + this.book.accessTags.map(id => app.store.getById('tags', id)?.name() || '#' + id).join('、')),
-        changes?.added && m('p', '较当前版新增 ' + changes.added.length + ' 篇，撤下 ' + changes.removed + ' 篇，更新 '
-          + changes.changed.length + ' 篇' + (changes.reordered ? '，篇序有调整' : '') + '。'),
-        changes?.changed?.length > 0 && m('small', changes.changed.join(' · ')),
+        Proof.difference(s.changes, id => this.sample(byId.get(id), true), this.busy),
         s.warnings?.length > 0 && m('p.ExtBook-warning', '这些引用未能定位，可继续制作校样或返回修订。' + s.warnings.join('、')),
         m('.ExtBook-actions', [
           action('返回编排', () => this.summary = null, this.busy),
@@ -985,7 +1137,9 @@ export default function createBookEditor(Design, Proof, Plan) {
             [m('strong', c.title), ...c.items.map(item =>
               m('button.Button.Button--link[type=button]', { disabled: this.busy, 'aria-current': item.id === this.proofItem.id ? 'page' : null,
                 onclick: () => this.sample(item) }, item.title))]))),
-          m('section.ExtBook-sample', [m('h3[tabindex=-1]', this.proofItem.title),
+          m('section.ExtBook-sample', [
+            this.proofItem === entries[0] && Proof.intro(s.introduction),
+            m('h3[tabindex=-1]', this.proofItem.title),
             m('.Post-body', { inert: true }, m.trust(this.samples.get(String(this.proofItem.id)) || ''))]),
         ]),
       ]);
@@ -1024,6 +1178,7 @@ export default function createBookEditor(Design, Proof, Plan) {
           ]),
         ]),
         this.removalDialog(),
+        this.replyPicker && m(Replies.Picker, this.replyPicker),
         this.recoverable && m('.ExtBook-actions[role=status]', [
           '上次离开时有未保存的修改。', action('恢复', () => this.recover(true)),
           action('忽略', () => this.recover(false), false, 'Button--link'),

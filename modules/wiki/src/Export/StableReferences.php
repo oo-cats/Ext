@@ -192,10 +192,17 @@ final readonly class StableReferences
     /** Resolve one BFS layer in batches. Formatter XML stays intact for the byline fingerprint check. */
     public function expand(User $actor, iterable $batch, string $forum): array
     {
+        $contents = [];
+        foreach ($batch as $entry) $contents[$entry->id] = $entry->firstPost?->parsed_content ?? '';
+        return $this->expandContent($actor, $contents, $forum);
+    }
+
+    public function expandContent(User $actor, array $contents, string $forum): array
+    {
         $links = $codes = [];
-        foreach ($batch as $entry) {
-            $refs = DocumentLinks::references($entry->firstPost?->parsed_content ?? '', $forum);
-            $links[$entry->id] = $refs;
+        foreach ($contents as $id => $content) {
+            $refs = DocumentLinks::references($content, $forum);
+            $links[$id] = $refs;
             foreach ($refs['codes'] as $code) {
                 $codes[$code] = $code;
                 if (count($codes) > ExportPlan::MAX_REFERENCES) throw new ApiError('export_scope_too_large', 422);

@@ -17,7 +17,7 @@ final class BookOutline
         $seen = $sources = $path = $chapters = [];
         foreach (Input::list($body['chapters'], 'chapters', ExportPlan::MAX_ENTRIES) as $chapter) {
             $chapter = Input::object($chapter, 'chapter');
-            Input::fields($chapter, ['id', 'parentId', 'title', 'numbered', 'entries', 'rule', 'displayTags'], ['id','title','entries']);
+            Input::fields($chapter, ['id', 'parentId', 'title', 'numbered', 'entries', 'rule', 'displayTags', 'replies'], ['id','title','entries']);
             $id = Input::text($chapter['id'], 'id', 48);
             if (!preg_match('/^[a-zA-Z0-9_-]+$/D', $id) || isset($seen[$id])) Input::bad('id');
             $parent = $chapter['parentId'] ?? null;
@@ -39,6 +39,8 @@ final class BookOutline
                     'numbered' => Input::flag($item['numbered'] ?? true, 'numbered')];
             }
             $extra = [];
+            $replies = self::replies($chapter['replies'] ?? []);
+            if ($replies) $extra['replies'] = $replies;
             $display = self::idsList($chapter['displayTags'] ?? [], 'displayTags', 50);
             if ($display) $extra['displayTags'] = $display;
             if (isset($chapter['rule'])) {
@@ -73,6 +75,19 @@ final class BookOutline
         return array_values(array_unique(array_map(static fn ($id) => Input::id($id, $field), Input::list($raw, $field, $max))));
     }
 
+    /** Sparse by discussion. The order of posts carries editorial meaning. */
+    public static function replies(mixed $input): array
+    {
+        $result = [];
+        foreach (Input::object($input, 'replies') as $discussion => $posts) {
+            $key = Input::id((string) $discussion, 'replies');
+            $ids = self::idsList($posts, 'replies/'.$key, ExportPlan::MAX_REFERENCES);
+            if ($ids) $result[$key] = $ids;
+        }
+        ksort($result, SORT_NUMERIC);
+        return $result;
+    }
+
     public static function ids(array $selection): array
     {
         $ids = [];
@@ -83,7 +98,7 @@ final class BookOutline
     }
 
     /** Keep only ancestors of selected entries. Number after pruning so empty groups leave no gaps. */
-    public static function compose(array $selection, array $docs): array
+    public static function compose(array $selection, array $originalTitles): array
     {
         $keep = $chapters = $prefix = $depth = $counters = $titles = [];
         foreach (array_reverse($selection['chapters']) as $chapter) {
@@ -120,7 +135,7 @@ final class BookOutline
                         $label = $start.$counters[$start].'　';
                     }
                 }
-                $titles[$id] = $label.($item['title'] !== '' ? $item['title'] : $docs[$id]['entry']->title);
+                $titles[$id] = $label.($item['title'] !== '' ? $item['title'] : $originalTitles[$id]);
             }
             $chapters[] = array_intersect_key($chapter, ['displayTags'=>true]) + ['id' => $key, 'depth' => $depth[$key], 'number' => $number, 'ids' => $ids,
                 'title' => ($number === '' ? '' : $number.'　').$chapter['title']];

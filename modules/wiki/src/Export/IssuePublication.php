@@ -140,10 +140,11 @@ final readonly class IssuePublication
             $this->jobs->authorizeManifest($actor, $prepared['manifest']);
             $draft = Input::decode($current->draft);
             $draft['warnings'] = array_slice($prepared['warnings'], 0, 30);
+            $draft['reviewReason'] = $row->automatic ? PublicationContent::reviewReason($s, $prepared['basis'], $guest) : 'manual';
             $this->books->enqueue($actor, $row, $prepared, $key, $requestHash ?? $prepared['signature'], $plan);
             $this->update($current, [
                 'proof_id' => $key, 'guest' => $guest, 'draft' => Input::json($draft), 'state' => 'rendering',
-                'automatic' => $row->automatic && (!($s['publicOnly'] ?? true) || $guest),
+                'automatic' => $draft['reviewReason'] === null,
                 'publisher_id' => $actor->id, 'plan_generation' => $row->plan_generation,
                 'schedule' => $row->schedule, 'release_at' => $row->release_at,
                 'approved_at' => null, 'approved_by' => null, 'approval' => null,
@@ -185,20 +186,26 @@ final readonly class IssuePublication
         $this->requireProof($actor, $id);
         $row = $this->plans->find($id, $mid, false, true);
         if (!$row || $row->proof_id !== $key) throw new ApiError('edition_unavailable', 404);
-        return $this->proof($actor, $row);
+        $proof = $this->proof($actor, $row);
+        $proof->previousId = $row->current_id;
+        return $proof;
     }
 
     public function sample(User $actor, int $id, int $mid, string $key, ?int $entry): array
     {
-        $this->accessibleProof($actor, $id, $mid, $key);
-        $outline = Input::decode($this->db->table('ext_wiki_editions')->where('id', $key)->value('outline'));
+        $proof = $this->accessibleProof($actor, $id, $mid, $key);
+        if ($entry !== null) return ['page' => $this->editions->page($actor, $key, $entry)];
+        $edition = $this->db->table('ext_wiki_editions')->find($key, ['outline', 'design']);
+        $outline = Input::decode($edition->outline);
+        $design = Input::decode($edition->design);
         $items = [];
         foreach ($outline as $chapter) {
-            foreach ($chapter['items'] as $item) $items[$item['id']] = $item['title'];
+            foreach ($chapter['items'] as $item) $items[] = ['id' => $item['id'], 'title' => $item['title']];
         }
-        $entry ??= array_key_first($items);
-        if (!$entry || !isset($items[$entry])) throw new ApiError('edition_unavailable', 404);
-        return ['titles' => $items, 'page' => $this->editions->page($actor, $key, $entry)];
+        $entry = (int) ($items[0]['id'] ?? 0);
+        $changes = $this->books->changes($actor, $proof->previousId, $outline, $design['introduction']);
+        return array_intersect_key($design, array_flip(['introduction', 'introPage', 'replyCount']))
+            + compact('items', 'changes') + ['page' => $this->editions->page($actor, $key, $entry)];
     }
 
     public function open(User $actor, int $mid, string $key): array
@@ -298,7 +305,7 @@ final readonly class IssuePublication
                 $draft = Input::decode($row->draft);
                 unset($draft['frozenHash']);
                 $draft['lockedAuto'] = IssueDesk::lockedAuto($draft['selection'], $correction['chapters']);
-                $draft['refresh'] = [];
+                $draft['refreshPostIds'] = [];
                 $record += ['frozen' => $correction['frozen'], 'locked_at' => $now, 'draft' => Input::json($draft)];
             }
             $this->update($row, $record + ['state' => $newerDraft ? 'editing' : 'published', 'current_id' => $proof->id, 'proof_id' => null,

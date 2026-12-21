@@ -40,6 +40,7 @@ return [
         ->route('/publications/desk/new', 'ext.wiki.desk.new')
         ->route('/publications/desk/{publication}/manuscripts/{manuscript}', 'ext.wiki.manuscript'),
     (new Extend\Frontend('forum'))->jsDirectory(__DIR__.'/js/desk'),
+    (new Extend\Frontend('forum'))->css(__DIR__.'/resources/editorial-replies.css'),
     (new Extend\Frontend('forum'))->js(__DIR__.'/js/tag-documents.js')
         ->css(__DIR__.'/resources/tag-documents.css'),
     (new Extend\Routes('api'))
@@ -66,6 +67,7 @@ return [
         ->get('/ext/wiki/manuscripts', 'ext.wiki.manuscripts.search', ManuscriptApi::class)
         ->get('/ext/wiki/manuscripts/{manuscript:[0-9]+}', 'ext.wiki.manuscripts.read', ManuscriptApi::class)
         ->get('/ext/wiki/manuscripts/{manuscript:[0-9]+}/{work:sources|candidates|chapter-impact}', 'ext.wiki.manuscripts.sources', ManuscriptApi::class)
+        ->get('/ext/wiki/manuscripts/{manuscript:[0-9]+}/sources/{discussion:[0-9]+}/replies', 'ext.wiki.manuscripts.replies', ManuscriptApi::class)
         ->post('/ext/wiki/manuscripts/{manuscript:[0-9]+}/sources/{work:related}', 'ext.wiki.manuscripts.related', ManuscriptApi::class)
         ->post('/ext/wiki/manuscripts/{manuscript:[0-9]+}/{work:revisions|selections|move|preview|proofs|cancel|skip}', 'ext.wiki.manuscripts.write', ManuscriptApi::class)
         ->get('/ext/wiki/manuscripts/{manuscript:[0-9]+}/proofs/{proof:[a-f0-9]{32}}', 'ext.wiki.proofs.sample', ManuscriptApi::class)

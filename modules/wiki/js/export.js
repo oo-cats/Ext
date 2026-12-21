@@ -4,6 +4,8 @@
   const core = name => reg.get('core', name);
   const api = () => window.ExtWikiEditions;
   const request = (...args) => api().request(...args);
+  const replies = (manuscript, chapter, discussion, query = {}) =>
+    request('/manuscripts/' + manuscript + '/sources/' + discussion + '/replies?' + new URLSearchParams({ chapter, ...query }));
   const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
   const route = (publication, manuscript) => app.route('ext.wiki.manuscript', { publication, manuscript });
   const link = (href, text, kind = '') => m(core('common/components/Link'), { href, className: kind }, text);
@@ -65,9 +67,11 @@
   const showReceipt = (target, body, result) => {
     const { manuscript: row, chapter, publication: p } = target;
     const added = result.added || [];
+    const replyCount = Object.values(result.addedReplies || {}).reduce((sum, ids) => sum + ids.length, 0);
+    const counts = [added.length && added.length + ' 篇', replyCount && replyCount + ' 条回复'].filter(Boolean).join('、');
     const controls = [link(route(p.id, row.id) + '?chapter=' + encodeURIComponent(chapter.id), '查看目录', 'Button Button--link')];
     let alert, busy = false;
-    if (added.length) {
+    if (counts) {
       const undo = { version: result.version, revisionId: result.revisionId, requestId: uid(), undoId: body.requestId,
         chapter: chapter.id, entries: added, action: 'undo' };
       controls.unshift(button('撤销', async () => {
@@ -76,14 +80,14 @@
         try {
           await submit(row, undo);
           app.alerts.dismiss(alert);
-          note('success', '已撤销本次新增的 ' + added.length + ' 篇。');
+          note('success', '已撤销本次新增的 ' + counts + '。');
         } catch (e) { note('error', failure(e)); }
         finally { busy = false; }
       }, false, 'Button--link'));
     }
-    const text = !added.length ? '没有新增稿件，请查看目录或待选。'
-      : (body.action === 'add' ? '已收录 ' : '已送待选 ') + added.length + ' 篇 · ' + target.text;
-    alert = note(added.length ? 'success' : 'info', text, controls);
+    const text = counts ? (body.action === 'add' ? '已收录 ' : '已送待选 ') + counts + ' · ' + target.text
+      : '没有新增稿件，请查看目录或待选。';
+    alert = note(counts ? 'success' : 'info', text, controls);
   };
   function retryKey(owner, body) {
     const signature = JSON.stringify(body);
@@ -114,6 +118,7 @@
         if (this.attrs.trigger?.isConnected) this.attrs.trigger.focus({ preventScroll: true });
       }
       search(delay = 0) {
+        this.choice = null;
         clearTimeout(this.timer);
         this.controller?.abort();
         this.selecting = false;
@@ -157,16 +162,52 @@
         else await page.load(page.nextCursor);
         if (!this.closed && this.page === page) m.redraw();
       }
-      async select(target, pending) {
+      async inspectReply(target) {
+        const { manuscript, chapter } = target;
+        const { discussion, id } = this.attrs.reply;
+        this.working = target.id;
+        try {
+          const found = await replies(manuscript.id, chapter.id, discussion, { ids: id });
+          if (this.closed || this.actor !== app.session.user) return;
+          if (!found.items.length) return note('error', '这条回复已不可用，请回原帖核对。');
+          if (found.chapter && found.chapter !== chapter.id) {
+            target = { ...target, chapter: { id: found.chapter }, text: [target.publication.title,
+              manuscript.label || manuscript.issueDate || '稿本 #' + manuscript.id, found.chapterTitle].join(' · ') };
+          }
+          this.choice = { target, row: found.items[0], inside: !!found.chapter, selected: found.selected.includes(id) };
+        } catch (e) { if (!this.closed) note('error', failure(e)); }
+        finally { this.working = null; if (!this.closed) m.redraw(); }
+      }
+      replyChoice() {
+        const { target, row, inside, selected } = this.choice;
+        const busy = !!this.working;
+        return m('.Modal-body.ExtDesk-stack', [
+          m('strong', (inside ? '已收录首帖 · ' : '') + target.text),
+          m('div', [m('small', '第 ' + row.number + ' 楼 · ' + (row.author || '匿名')), m('p', row.excerpt)]),
+          m('.ExtBook-actions', [
+            selected ? link(route(target.publication.id, target.manuscript.id), '已收录，查看目录', 'Button')
+              : button(inside ? '加入精选回复' : '收录首帖和这条回复', () => this.select(target, false, true), busy, 'Button--primary'),
+            !inside && button('只收首帖', () => this.select(target, false), busy),
+            button('返回', () => this.choice = null, busy, 'Button--link'),
+          ]),
+        ]);
+      }
+      async select(target, pending, includeReply = false) {
         if (this.working || this.actor !== app.session.user) return;
         const { manuscript, chapter } = target;
         if (this.attrs.move) {
           if (this.attrs.move(manuscript)) this.hide();
           return;
         }
+        if (this.attrs.reply && !pending && !this.choice) return this.inspectReply(target);
         this.working = target.id;
         const payload = { version: manuscript.version, revisionId: manuscript.revisionId,
           chapter: chapter.id, entries: [...this.selected], action: pending ? 'suggest' : 'add' };
+        if (includeReply) {
+          const { discussion, id } = this.attrs.reply;
+          payload.replies = { [discussion]: [id] };
+          if (this.choice.inside) delete payload.entries;
+        }
         payload.requestId = retryKey(this, [manuscript.id, payload]);
         try {
           const result = await submit(manuscript, payload);
@@ -200,6 +241,7 @@
       content() {
         if (this.actor !== app.session.user) return null;
         if (this.selecting) return m('.Modal-body', this.checkRows());
+        if (this.choice) return this.replyChoice();
         const { items, nextCursor, busy, failure: problem } = this.page;
         const moving = !!this.attrs.move;
         const placeholder = moving ? '搜索稿本或期号' : '搜索刊物、期号或栏目';
@@ -213,11 +255,13 @@
           }),
           m('.ExtCollect-list', (items ?? []).map(target => {
             const onlySuggest = target.manuscript.quick === 'suggest';
+            const addLabel = this.attrs.reply ? '选择栏目' : '加入';
+            const suggestLabel = this.attrs.reply ? '首帖送待选' : '送待选';
             const suffix = target.duplicate ? ' · 稿本 #' + target.manuscript.id + ' · 第 ' + target.chapter.position + ' 栏' : '';
             return m('.ExtCollect-row', { key: target.id }, [
-              button([m('strong', moving ? '移入' : onlySuggest ? '送待选' : '加入'), m('span', target.text + suffix)],
+              button([m('strong', moving ? '移入' : onlySuggest ? suggestLabel : addLabel), m('span', target.text + suffix)],
                 () => this.select(target, onlySuggest), !!this.working, 'Button--link'),
-              !moving && !onlySuggest && button('送待选', () => this.select(target, true), !!this.working, 'Button--link'),
+              !moving && !onlySuggest && !this.attrs.reply && button('送待选', () => this.select(target, true), !!this.working, 'Button--link'),
             ]);
           })),
           problem ? m('p[role=alert]', [failure(problem.error), button('重试', () => this.load())])
@@ -253,7 +297,8 @@
       content() {
         return m('fieldset.Modal-body.ExtDesk-stack', { disabled: this.busy }, [
           this.attrs.scheduled && button('打开计划期', () => this.create(true)),
-          m('label', ['期名', m('input.FormControl[maxlength=100][placeholder=例如　新春特刊]', {
+          m('label', ['期名', m('input.FormControl[maxlength=100]', {
+            placeholder: 'Lorem ipsum',
             value: this.name, oninput: e => this.name = e.target.value,
           })]),
           m('label', ['归属日期（可选）', m('input.FormControl[type=date]', { value: this.date, oninput: e => this.date = e.target.value })]),
@@ -485,7 +530,8 @@
         return m('main.container.ExtPage.ExtBook.ExtDesk.ExtDesk-create', [
           m('header.ExtBook-head', [link(app.route('ext.wiki.desk'), '编务台'), m('h1', '新建刊物')]),
           m('form.ExtDesk-stack', { onsubmit: e => { e.preventDefault(); this.create(); } }, [
-            m('label', ['刊名', m('input.FormControl[name=title][required][maxlength=200][placeholder=例如　声音笔记]', {
+            m('label', ['刊名', m('input.FormControl[name=title][required][maxlength=200]', {
+              placeholder: 'Lorem ipsum',
               value: this.title, disabled: this.busy, oninput: e => this.title = e.target.value,
               oncreate: v => v.dom.focus(),
             })]),
@@ -513,12 +559,12 @@
     }
 
     const BookEditor = window.ExtCommunity.lazyComponent('刊物编辑器', async () => {
-      const parts = ['book.js', 'book-design.js', 'proof.js', 'publication-plan.js'];
-      const [create, design, proof, plan] = await Promise.all([
+      const parts = ['book.js', 'book-design.js', 'proof.js', 'publication-plan.js', 'editorial-replies.js'];
+      const [create, design, proof, plan, replyTools] = await Promise.all([
         ...parts.map(name => window.ExtCommunity.loadModule(name, 'forum').then(module => module.default)),
         loadPresets(),
       ]);
-      return create(design, proof, plan);
+      return create(design, proof, plan, replyTools);
     });
 
     class Manuscript extends Page {
@@ -536,7 +582,7 @@
       app.modal.show(Collect, { rows: list, trigger: e.currentTarget });
     }, false, 'Button--link');
     const move = (from, chapter, trigger, move) => app.modal.show(Collect, { from, chapter, trigger, move });
-    window.ExtEditorial = { batch, route, open, move, status, caption, failure, retryKey, submit };
+    window.ExtEditorial = { batch, route, open, move, status, caption, failure, retryKey, submit, replies };
     app.routes['ext.wiki.desk'] = { path: '/publications/desk', component: Desk };
     app.routes['ext.wiki.desk.new'] = { path: '/publications/desk/new', component: Create };
     app.routes['ext.wiki.manuscript'] = { path: '/publications/desk/:publication/manuscripts/:manuscript', component: Manuscript };
@@ -552,13 +598,16 @@
     reg.onLoad('core', 'forum/components/CommentPost', module => {
       extend((module.default ?? module).prototype, 'actionItems', function (items) {
         const post = this.attrs.post;
-        if (!app.session.user || !api().manage() || post.number() !== 1 || post.isHidden()) return;
+        if (!app.session.user || !api().manage() || post.isHidden() || post.attribute('isApproved') === false) return;
         const discussion = post.discussion();
         if (!discussion || !printable(discussion)) return;
         items.add('ext-document-collect', m(core('common/components/Button'), {
           className: 'Button Button--icon ExtPosts-actionIcon', icon: 'fas fa-book-medical',
           title: '收录到…', 'aria-label': '收录到…',
-          onclick: e => app.modal.show(Collect, { entries: [String(discussion.id())], trigger: e.currentTarget }),
+          onclick: e => app.modal.show(Collect, {
+            entries: [String(discussion.id())], trigger: e.currentTarget,
+            reply: post.number() > 1 ? { discussion: String(discussion.id()), id: String(post.id()) } : null,
+          }),
         }), -26);
       });
     });
