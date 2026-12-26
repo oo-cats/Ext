@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const ops = window.extOperations;
-  const { path, can, api, fail, btn, link, time, choices, line, list, rows, dates } = ops;
+  const { path, can, api, fail, btn, link, time, choices, line, list, rows, dateRange } = ops;
   const ok = window.ExtCommunity.notifySuccess;
   const types = { rating: '评分理由', tip: '打赏留言', attachment: '附件', profile: '个人主页', tab: '主页栏目', card: '展柜', style: '样式' };
   const actions = { report: '举报', claim: '认领', hide: '限制展示', dismiss: '驳回', restore: '恢复', appeal: '申请复核', uphold: '维持处理', changed: '内容已变更' };
@@ -151,7 +151,7 @@
         const style = kind === 'styles', files = kind === 'attachments', history = kind === 'history';
         const select = (field, options) => choices(Object.values(options)[0], f[field] || '', options, value => { f[field] = value; });
         return m('section.ExtOps-panel', [
-          m('form.ExtOps-row', { onsubmit: e => {
+          m('form.ExtOps-row.ExtOps-filters', { onsubmit: e => {
             e.preventDefault();
             if (style) { if (/^[1-9][0-9]*$/.test(f.id)) m.route.set(path('styles', f.id)); }
             else this.load();
@@ -162,12 +162,14 @@
                 select('restricted', { '': '全部状态', true: '已限用', false: '可用' })]
               : history ? [member('actorId', '操作人'), member('userId', '会员'), input(f, 'targetId', '对象编号'),
                 select('action', { '': '全部操作', ...operations }), select('result', { '': '全部结果', success: '成功', rejected: '已拒绝' }),
-                dates(f, 'from', '从'), dates(f, 'until', '至')]
+                dateRange(f)]
               : [select('status', { '': '待处理与复核', all: '全部状态', ...statuses }),
                 select('type', { '': '全部类型', ...types }), member('assigneeId', '处理人'),
-                dates(f, 'from', '从'), dates(f, 'until', '至')],
-            m('button.Button.Button--primary', style ? '查看影响' : '筛选'),
-            !style && btn('清除', () => { this.filters = {}; this.load(); }),
+                dateRange(f)],
+            m('.ExtOps-actions', [
+              m('button.Button.Button--primary', style ? '查看影响' : '筛选'),
+              !style && btn('清除', () => { this.filters = {}; this.load(); }),
+            ]),
           ]),
           rows(this.page, x => m('.ExtOps-item', { key: x.id }, history ? [
             m('span', [m('strong', operations[x.action] || x.action), ' · 操作人 #' + x.actorId, m('small', time(x.createdAt))]),

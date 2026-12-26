@@ -44,6 +44,21 @@ final readonly class FolderTree
         }
     }
 
+    /** The upload transaction holds the owner's quota lock. Never rename a member's existing file. */
+    public function importDirectory(int $owner, string $name): string
+    {
+        $name = AttachmentName::entry($name);
+        $entry = $this->sibling($owner, self::ROOT, $name)->first(['id', 'attachment_id']);
+        if ($entry) {
+            return $entry->attachment_id === null ? (string) $entry->id : self::ROOT;
+        }
+        if ($this->folders($owner)->count() >= self::MAX_FOLDERS) {
+            return self::ROOT;
+        }
+
+        return (string) $this->entries($owner)->insertGetId(['user_id' => $owner, 'folder_id' => self::ROOT, 'name' => $name]);
+    }
+
     public function create(int $owner, string $folder, string $name): array
     {
         return $this->db->transaction(function () use ($owner, $folder, $name): array {

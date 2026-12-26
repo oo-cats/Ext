@@ -38,11 +38,14 @@ final readonly class WikiProposals
         return $row;
     }
 
-    public function newCandidate(User $actor, array $body): array
+    /** Existing entries use their published schema. Only new entries need the candidate snapshot. */
+    public function previewCandidate(User $actor, array $body): ?array
     {
         $row = $this->editable($actor, $body);
-        if ($row->discussion_id !== null) Input::bad('proposalId');
-        return $this->revision($row->subject, (int) $row->candidate_id);
+        if (($row->discussion_id === null ? null : (string) $row->discussion_id) !== ($body['entryId'] ?? null)) {
+            Input::bad('proposalId');
+        }
+        return $row->discussion_id === null ? $this->revision($row->subject, (int) $row->candidate_id) : null;
     }
 
     public function preview(User $actor, array $body): array

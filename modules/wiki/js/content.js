@@ -26,7 +26,7 @@
 
   function image(data, alt = '', className = '') {
     return data?.src ? m('img.ExtWiki-image', {
-      src: data.src, alt, className, loading: 'lazy', decoding: 'async',
+      src: data.src, alt, className, loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer',
       ...(Number.isInteger(data.width) && data.width > 0 && Number.isInteger(data.height) && data.height > 0
         ? { width: data.width, height: data.height } : {}),
       onerror: event => { event.currentTarget.hidden = true; },
@@ -66,7 +66,7 @@
   }
 
   function renderDraft(root, nodes, source, composer, book, sample) {
-    const key = JSON.stringify([source, book]);
+    const key = JSON.stringify([source, book, sample?.url, sample?.cover]);
     let state = drafts.get(root);
     if (state?.key === key) {
       const previous = state.nodes;
@@ -79,6 +79,10 @@
     state = { key, nodes, request: new AbortController() };
     drafts.set(root, state);
     const draw = state.draw = (data, error) => {
+      if (data && sample?.cover) {
+        const image = { src: sample.cover };
+        data = { ...data, image, infobox: { ...data.infobox, image } };
+      }
       state.data = data;
       state.error = error;
       if (data && (book?.fieldCitations?.length || sample)) {

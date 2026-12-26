@@ -68,6 +68,7 @@
       value: filters[field] || '', oninput: e => { filters[field] = e.target.value; },
     })]);
   }
+  const dateRange = filters => m('.ExtOps-range', [dates(filters, 'from', '从'), dates(filters, 'until', '至')]);
   function params(values) {
     const q = new URLSearchParams();
     for (let [key, value] of Object.entries(values)) {
@@ -98,7 +99,7 @@
         : !page.items?.length ? m('p.ExtOps-empty', '暂无记录') : null,
     ];
   }
-  const ops = window.extOperations = { can, allowed, path, memberPath, memberLink, api, fail, errorText, time, btn, link, line, choices, dates, params, list, rows, filters,
+  const ops = window.extOperations = { can, allowed, path, memberPath, memberLink, api, fail, errorText, time, btn, link, line, choices, dates, dateRange, params, list, rows, filters,
     register: (key, label, component) => sections.set(key, { key, label, component }) };
   app.initializers.add('local-ext-operations', () => {
     const { extend } = reg.get('core', 'common/extend');

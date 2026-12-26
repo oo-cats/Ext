@@ -21,15 +21,16 @@
   .ExtOps-groups + .ExtOps-sections { padding-inline-start: 0; border: 0; }
 }
 .ExtOps-panel { padding: 20px; border: 1px solid var(--control-bg); border-radius: 13px; background: var(--body-bg); margin-bottom: 16px; }
-.ExtOps-panel > * + *:not(.ExtOps-line) { margin-top: 14px; }
+.ExtOps-panel:where(:not(.ExtOps-row)) > * + *:not(.ExtOps-line) { margin-top: 14px; }
 .ExtOps-panel > :last-child { margin-bottom: 0; }
 .ExtOps-row > *, .ExtOps-item > *, .ExtOps-balance > * { min-width: 0; max-width: 100%; }
 .ExtOps .FormControl { max-width: 100%; min-width: 0; }
 .ExtOps-row > .FormControl { width: auto; flex: 0 1 auto; }
 .ExtOps-row > input.FormControl { flex: 1 1 135px; }
 .ExtOps-row > label { margin: 0; }
-.ExtOps-date { flex-wrap: nowrap; gap: 6px; font-weight: normal; }
-.ExtOps-date .FormControl { width: 147px; }
+.ExtOps-range { display: flex; flex-wrap: wrap; gap: inherit; }
+.ExtOps-date { flex-wrap: nowrap; gap: 6px; font-weight: normal; margin: 0; }
+.ExtOps-date .FormControl { width: 147px; padding-inline: 8px; }
 .ExtOps-actions { justify-content: end; }
 .ExtOps .Button { white-space: normal; overflow-wrap: anywhere; }
 .ExtOps-field { display: grid; gap: 6px; }
@@ -41,6 +42,7 @@
 .ExtOps-line > :first-child { flex: none; }
 .ExtOps-empty,.ExtOps-muted,.ExtOps-item small,.ExtOps-date { color: var(--muted-color); }
 .ExtOps-empty { text-align: center; padding: 24px 0; }
+.ExtOps-empty:has(.Button) { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
 .ExtOps-list { margin: 12px 0 0; }
 .ExtMemberField { position: relative; flex: 1 1 165px; min-width: 0; }
 .ExtMemberField .ExtCommunity-field,.ExtMemberField-input { display: block; min-width: 0; margin: 0; }
@@ -49,7 +51,8 @@
 .ExtMemberField-menu > * { padding: 10px; text-align: start; display: block; width: 100%; font: inherit; border: none; color: var(--text-color); background: transparent; overflow-wrap: anywhere; }
 .ExtMemberField-menu button { cursor: pointer; }
 .ExtMemberField-menu button:hover,.ExtMemberField-menu [aria-selected=true] { background: var(--control-bg); }
-.ExtOps-walletSearch .ExtMemberField { flex-basis: 50%; }
+.ExtOps-walletSearch { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
+.ExtOps-walletSearch > .ExtOps-row { grid-column: ~"1 / -1"; }
 .ExtOps-item { text-align: start; border: none; border-top: 1px solid var(--control-bg); padding: 14px 4px; color: var(--text-color); background: transparent; width: 100%; }
 .ExtOps-item > :first-child { margin-right: auto; }
 .ExtOps-item small { display: block; margin-top: 4px; }
@@ -76,14 +79,25 @@ body.dark .ExtOps-money.is-out,[data-theme=dark] .ExtOps-money.is-out,body.dark 
   .ExtOps-head .ExtOps-nav { display: none; }
   .ExtOps-head > select { display: block; width: auto; max-width: 68%; }
   .ExtOps-panel { padding: 14px; }
-  .ExtOps-row { gap: 8px; }
+  .ExtOps-row,.ExtOps-actions { gap: 8px; }
   .ExtOps-row > .FormControl,.ExtOps-row > label { flex: 1 1 120px; }
-  .ExtOps-row > .ExtOps-date { flex-basis: 142px; }
+  .ExtOps-filters > .ExtMemberField,.ExtOps-filters > input.FormControl { flex-basis: 100%; }
+  .ExtOps-filters > select.FormControl { padding-inline: 8px; }
+  .ExtOps-range { flex-basis: 100%; }
+  .ExtOps-range > .ExtOps-date { flex: 1 1 190px; }
+  .ExtOps-date .FormControl { flex: 1; }
   .ExtOps .FormControl,.ExtOps .Button { min-height: 40px; }
   .ExtOps-line > :last-child { max-width: 100%; }
-  .ExtOps-balance > div:not(.ExtOps-actions) { max-width: calc(50% - 8px); }
-  .ExtOps-balance strong { font-size: 21px; }
+  .ExtOps-balance select.FormControl { padding: 0; }
+  .ExtOps-balance strong { font-size: clamp(16px, 5.5vw, 21px); }
   .ExtOps-actions { width: 100%; }
-  .ExtOps-actions .Button { flex: 1; }
+  .ExtOps-actions .Button { flex: 1; padding-inline: 12px; }
   .ExtOps .ExtOps-item { padding-inline: 0; gap: 6px; }
+}
+@media (max-width: 435px) {
+  .ExtOps-walletSearch { grid-template-columns: auto minmax(0, 1fr); }
+  .ExtOps-walletSearch .FormControl { padding-inline: 8px; }
+  .ExtOps-walletSearch .ExtMemberField { display: contents; }
+  .ExtOps-walletSearch .ExtMemberField-menu { position: static; grid-column: ~"1 / -1"; margin-top: 0; }
+  .ExtOps-walletSearch > .Button { grid-column: ~"1 / -1"; }
 }

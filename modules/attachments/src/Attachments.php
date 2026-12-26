@@ -10,6 +10,7 @@ use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Query\Builder;
 use Local\Ext\Common\ApiError;
+use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UploadedFileInterface;
 use RuntimeException;
 
@@ -51,20 +52,39 @@ final readonly class Attachments
 
     public function upload(mixed $file, int $owner, Kind $kind, string $folder = FolderTree::ROOT): array
     {
-        $error = [$kind->value => '请选择该类别支持的文件，单文件上限 '.($kind->limit() / 1048576).' MiB。'];
         if (!$file instanceof UploadedFileInterface || $file->getError() !== UPLOAD_ERR_OK
             || ($file->getSize() ?? 0) > $kind->limit()) {
-            throw new ValidationException($error);
+            throw self::invalidUpload($kind);
         }
-        $stream = $file->getStream();
-        if (!$stream->isSeekable()) {
-            throw new ValidationException($error);
+
+        return $this->store($file->getStream(), $owner, $kind, AttachmentName::sanitize($file->getClientFilename()), $folder);
+    }
+
+    private static function invalidUpload(Kind $kind): ValidationException
+    {
+        return new ValidationException([$kind->value => '请选择该类别支持的文件，单文件上限 '.($kind->limit() / 1048576).' MiB。']);
+    }
+
+    /** A provider supplies the image bytes. The destination and extension are resolved locally. */
+    public function importImage(StreamInterface $stream, int $owner, string $title, string $directory): array
+    {
+        return $this->store($stream, $owner, Kind::Image, $title, FolderTree::ROOT, $directory);
+    }
+
+    private function store(StreamInterface $stream, int $owner, Kind $kind, ?string $filename, string $folder,
+        ?string $directory = null): array
+    {
+        if (!$stream->isSeekable() || ($stream->getSize() ?? 0) > $kind->limit()) {
+            throw self::invalidUpload($kind);
         }
         $stream->rewind();
-        $filename = AttachmentName::sanitize($file->getClientFilename());
         $mime = $kind->mime($stream, $filename ?? '');
         if ($mime === null) {
-            throw new ValidationException($error);
+            throw self::invalidUpload($kind);
+        }
+        if ($directory !== null) {
+            $extension = $mime === 'image/jpeg' ? 'jpg' : substr($mime, strlen('image/'));
+            $filename = AttachmentName::initial(mb_substr($filename, 0, 254 - strlen($extension)).'.'.$extension, $kind, '');
         }
 
         $stream->rewind();
@@ -74,19 +94,19 @@ final readonly class Attachments
             $chunk = $stream->read(65536);
             $bytes += strlen($chunk);
             if ($bytes > $kind->limit() || ($chunk === '' && !$stream->eof())) {
-                throw new ValidationException($error);
+                throw self::invalidUpload($kind);
             }
             hash_update($hasher, $chunk);
         }
         if ($bytes === 0) {
-            throw new ValidationException($error);
+            throw self::invalidUpload($kind);
         }
         $sha256 = hash_final($hasher);
 
         // A worker can finish collecting an unused original just before this upload locks it.
         for ($attempt = 0; $attempt < 3; $attempt++) {
             $this->blobs->register($sha256, $bytes);
-            $result = $this->db->transaction(function () use ($owner, $kind, $bytes, $sha256, $stream, $filename, $mime, $folder): ?array {
+            $result = $this->db->transaction(function () use ($owner, $kind, $bytes, $sha256, $stream, $filename, $mime, $folder, $directory): ?array {
                 $blob = $this->blobs->query()->where('sha256', $sha256)->lockForUpdate()->first();
                 if ($blob === null) {
                     return null;
@@ -110,6 +130,9 @@ final readonly class Attachments
                 }
                 if ($previous === null) {
                     $this->quota->check($usage, $kind, $bytes);
+                    if ($directory !== null) {
+                        $folder = $this->tree->importDirectory($owner, $directory);
+                    }
                 }
                 $this->blobs->publish($blob, $stream);
                 if ($blob->collect_after !== null) {

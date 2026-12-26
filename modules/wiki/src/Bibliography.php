@@ -60,7 +60,8 @@ final class Bibliography
                 Input::fields($row, ['key', 'target', 'value'], ['key', 'target', 'value']);
                 $key = self::key($row['key']);
                 $target = Input::text($row['target'], 'target', 90);
-                if (!preg_match('/^(?:title|aliases|tags|extra\.[a-zA-Z][a-zA-Z0-9_-]{0,79})$/D', $target)) Input::bad('target');
+                if (!preg_match('/^(?:title|image|aliases|tags|extra\.[a-zA-Z][a-zA-Z0-9_-]{0,79})$/D', $target)) Input::bad('target');
+                if ($target === 'image') Metadata::image(['image' => $row['value']]);
                 $value = $row['value'];
                 if (is_array($value)) {
                     foreach (Input::list($value, 'value', 32) as $part) Input::text($part, 'value', 300);
@@ -85,9 +86,9 @@ final class Bibliography
             }
         };
         $add('title', $title, '标题');
-        foreach (['aliases' => '别名', 'tags' => '关键词'] as $target => $name) {
-            foreach ($values[$target] ?? [] as $value) $add($target, $value, $name.'「'.$value.'」');
-        }
+        $add('image', $values['image'] ?? null, '封面');
+        foreach (EntryFields::strings($values, 'aliases') as $alias) $add('aliases', $alias, '别名「'.$alias.'」');
+        foreach (KeywordTags::read($values) as $tag) $add('tags', $tag['label'], '关键词「'.$tag['label'].'」');
         foreach ($type['publicFields'] as $key) {
             $add('extra.'.$key, $values['extra'][$key] ?? null, $type['fieldSchema']['properties'][$key]['title'] ?? $key);
         }

@@ -60,11 +60,10 @@
     }
     const proposal = composer.fields.extWikiProposal;
     if (composerWikiType(composer)?.typeKey !== 'wiki') return;
-    const tagIds = (composer.fields.tags ?? []).map(tag => tag.id());
     const sample = window.ExtWikiBangumiSample?.(composer);
     return { entry: proposal?.entryId, source: previewSource(content), wikiPreview: {
-      content, tagIds, title: composer.fields.title(), ...(sample && { title: sample.title, draftPatch: sample.draftPatch }), ...(proposal?.entryId ? { entryId: proposal.entryId } : {}),
-      ...(proposal?.id && !proposal.entryId && { proposalId: proposal.id, expectedCandidateId: proposal.expectedCandidateId }),
+      ...window.ExtWikiDraftTarget(composer), content, title: composer.fields.title(),
+      ...(sample && { title: sample.title, draftPatch: sample.draftPatch }),
     } };
   };
 

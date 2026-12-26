@@ -102,7 +102,7 @@ return [
         Schema\Integer::make('extWikiRevision')->property('ext_wiki_revision')->visible(WikiPost::isCollaborative(...)),
     ]),
     (new Extend\Routes('api'))
-        ->post('/ext/wiki/bangumi/{action:search|preview}', 'ext.wiki.bangumi', BangumiApi::class)
+        ->post('/ext/wiki/bangumi/{action:search|preview|apply}', 'ext.wiki.bangumi', BangumiApi::class)
         ->post('/ext/wiki/preview', 'ext.wiki.preview', \Local\Ext\Wiki\Preview::class)
         ->get('/ext/wiki/{resource:categories}', 'ext.wiki.categories', WikiApi::class)
         ->get('/ext/wiki/{search:suggestions|tag-suggestions}', 'ext.wiki.suggestions', WikiApi::class)

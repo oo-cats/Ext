@@ -253,7 +253,7 @@
             m('select.FormControl', { 'aria-label': '添加资料出处的字段', value: this.fieldTarget || '',
               onchange: e => { this.fieldTarget = e.target.value; } },
               [m('option[value=""]', '选择资料字段'), ...current.map((field, index) =>
-                m('option', { value: String(index) }, field.label + ' · ' + String(field.value).slice(0, 50)))]),
+                m('option', { value: String(index) }, field.target === 'image' ? field.label : field.label + ' · ' + String(field.value).slice(0, 50)))]),
             m('select.FormControl', { 'aria-label': '关联出处', value: this.fieldKey || '',
               onchange: e => { this.fieldKey = e.target.value; } },
               [m('option[value=""]', '选择出处'), ...this.data.bibliography.map(row => m('option', { value: row.key }, row.title))]),
@@ -277,8 +277,9 @@
               action('取消', () => { this.changing = null; }),
             ]);
             return m('.ExtBibEditor-row', [
-              m('div', [field.label + ' · ' + field.key,
-                m('small', String(field.value) + (!field.active ? ' → ' + (replacement?.value ?? '已移除') : ''))]),
+              m('div', [(field.target === 'image' ? '封面' : field.label) + ' · ' + field.key,
+                field.target === 'image' ? !field.active && m('small', replacement ? '封面已更换' : '封面已移除')
+                  : m('small', String(field.value) + (!field.active ? ' → ' + (replacement?.value ?? '已移除') : ''))]),
               !field.active && replacement ? action('仍引用', () => change(field.key)) : null,
               replacement && this.data.bibliography.length > 1 ? action('改选', () => { this.changing = field; }) : null,
               action('解除', () => change(null)),

@@ -7,8 +7,10 @@ namespace Local\Ext\Wiki;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Contracts\Cache\Repository;
+use Local\Ext\Attachments\Kind;
 use Local\Ext\Common\ApiError;
 use Local\Ext\Common\Input;
+use Psr\Http\Message\StreamInterface;
 
 final readonly class Bangumi
 {
@@ -71,6 +73,14 @@ final readonly class Bangumi
         return $record;
     }
 
+    /** Use the server's resolved item, never the caller's expectedCover as the download URL. */
+    public function cover(string $url, string $actor): StreamInterface
+    {
+        if (!self::pictureUrl($url)) Input::bad('expectedCover');
+
+        return $this->fetch('GET', $url, null, $actor, image: true);
+    }
+
     private function request(string $method, string $path, ?array $body, string $actor): array
     {
         $key = 'local-ext:wiki:bgm:'.hash('sha256', $path.json_encode($body, JSON_THROW_ON_ERROR));
@@ -78,22 +88,41 @@ final readonly class Bangumi
         if (is_array($cached)) {
             return $cached;
         }
-        $blocked = (int) $this->cache->get('local-ext:wiki:bgm:cooldown', 0) - time();
+        $stream = $this->fetch($method, 'https://api.bgm.tv/v0/'.$path, $body, $actor);
+        try {
+            $data = json_decode((string) $stream, true, 32, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            throw new ApiError('bangumi_unavailable', 502);
+        }
+        if (!is_array($data)) {
+            throw new ApiError('bangumi_unavailable', 502);
+        }
+        $this->cache->put($key, $data, 90);
+
+        return $data;
+    }
+
+    private function fetch(string $method, string $url, ?array $body, string $actor, bool $image = false): StreamInterface
+    {
+        $cooldown = 'local-ext:wiki:bgm:cooldown'.($image ? ':cover' : '');
+        $blocked = (int) $this->cache->get($cooldown, 0) - time();
         if ($blocked > 0) {
             throw new ApiError('bangumi_rate_limited', 429, meta: ['retryAfter' => $blocked]);
         }
-        if (!$this->cache->add('local-ext:wiki:bgm:actor:'.$method.':'.$actor, true, 1)) {
+        $bucket = $image ? 'cover' : $method;
+        if (!$this->cache->add('local-ext:wiki:bgm:actor:'.$bucket.':'.$actor, true, 1)) {
             throw new ApiError('bangumi_rate_limited', 429, meta: ['retryAfter' => 1]);
         }
+        $limit = $image ? Kind::Image->limit() : 1048576;
         try {
-            $response = $this->http->request($method, 'https://api.bgm.tv/v0/'.$path, [
-                'headers' => ['Accept' => 'application/json', 'User-Agent' => 'ExtFlarum2/0.1'],
+            $response = $this->http->request($method, $url, [
+                'headers' => ['Accept' => $image ? 'image/*' : 'application/json', 'User-Agent' => 'ExtFlarum2/0.1'],
                 ...($body === null ? [] : ['json' => $body]),
-                'allow_redirects' => false, 'http_errors' => false, 'connect_timeout' => 2,
+                'allow_redirects' => false, 'http_errors' => false, 'decode_content' => !$image, 'connect_timeout' => 2,
                 'timeout' => 6, 'read_timeout' => 3,
-                'progress' => static function ($total, $downloaded): void {
-                    if (max($total, $downloaded) > 1048576) {
-                        throw new ApiError('bangumi_unavailable', 502);
+                'progress' => static function ($total, $downloaded) use ($limit, $image): void {
+                    if (max($total, $downloaded) > $limit) {
+                        throw new ApiError($image ? 'bangumi_cover_too_large' : 'bangumi_unavailable', 502);
                     }
                 },
             ]);
@@ -102,25 +131,37 @@ final readonly class Bangumi
                 $header = $response->getHeaderLine('Retry-After');
                 $seconds = ctype_digit($header) ? (int) $header : ((strtotime($header) ?: time() + 30) - time());
                 $seconds = max(1, min(3600, $seconds));
-                $this->cache->put('local-ext:wiki:bgm:cooldown', time() + $seconds, $seconds);
+                $this->cache->put($cooldown, time() + $seconds, $seconds);
                 throw new ApiError('bangumi_rate_limited', 429, meta: ['retryAfter' => $seconds]);
             }
             if ($status === 404 || $status === 403) {
-                throw new ApiError('bangumi_not_found', 404);
+                throw new ApiError($image ? 'bangumi_cover_unavailable' : 'bangumi_not_found', 404);
             }
-            if ($status !== 200 || ($response->getBody()->getSize() ?? 0) > 1048576) {
+            if ($status !== 200 || ($response->getBody()->getSize() ?? 0) > $limit) {
                 throw new ApiError('bangumi_unavailable', 502);
             }
-            $data = json_decode((string) $response->getBody(), true, 32, JSON_THROW_ON_ERROR);
-            if (!is_array($data)) {
-                throw new ApiError('bangumi_unavailable', 502);
-            }
-            $this->cache->put($key, $data, 90);
 
-            return $data;
-        } catch (GuzzleException | \JsonException) {
+            return $response->getBody();
+        } catch (GuzzleException) {
             throw new ApiError('bangumi_unavailable', 502);
         }
+    }
+
+    private static function pictureUrl(mixed $url): bool
+    {
+        return is_string($url) && preg_match('~^https://lain\.bgm\.tv/(?:r/[0-9]+/)?pic/(?:cover|crt)/(?:[\w-]+/)*[\w.-]+\.(?:jpe?g|png|gif|webp)(?:\?r=[0-9]+)?$~D', $url);
+    }
+
+    private static function picture(array $row, string ...$sizes): ?string
+    {
+        foreach ($sizes as $size) {
+            $url = $row['images'][$size] ?? null;
+            if (self::pictureUrl($url)) {
+                return $url;
+            }
+        }
+
+        return null;
     }
 
     public static function item(string $kind, array $row): array
@@ -131,7 +172,9 @@ final readonly class Bangumi
             1 => '书籍', self::ANIME => '动画', 3 => '音乐', self::GAME => '游戏', 6 => '三次元', default => '作品',
         };
 
+        $cover = self::picture($row, 'large', 'medium', 'common', 'small', 'grid');
         return ['kind' => $kind, 'id' => (string) $row['id'], 'title' => $title, 'original' => $original,
+            'cover' => $cover, 'thumbnail' => self::picture($row, 'small', 'grid', 'common', 'medium') ?? $cover,
             'type' => $type, 'date' => self::date($row['date'] ?? null)];
     }
 

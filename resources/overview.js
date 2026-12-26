@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const { api, can, btn, link, dates, params, list, rows, time, fail, register } = window.extOperations;
+  const { api, can, btn, link, dateRange, params, list, rows, time, fail, register } = window.extOperations;
   const workers = {
     invitations: ['邀请奖励', 'invitations.view', 'invitations'],
     achievements: ['成就奖励', 'tasks.manage', 'activities'],
@@ -45,8 +45,8 @@
       const coin = this.coin;
       return [
         m('section.ExtOps-panel', [
-          m('.ExtOps-row', [m('h3', '资金变动'), dates(this.filters, 'from', '从'), dates(this.filters, 'until', '至'),
-            btn(this.busy ? '读取中…' : '查询', () => this.load(), this.busy, true)]),
+          m('.ExtOps-row', [m('h3', '资金变动'), dateRange(this.filters),
+            m('.ExtOps-actions', btn(this.busy ? '读取中…' : '查询', () => this.load(), this.busy, true))]),
           this.data && !this.data.currencies.length && m('p.ExtOps-empty', '这段时间没有交易'),
           coin && m('.ExtOps-row', [m('h3', coin.name + ' · ' + this.range.from + ' 至 ' + this.range.until),
             btn('返回汇总', () => this.show(null))]),

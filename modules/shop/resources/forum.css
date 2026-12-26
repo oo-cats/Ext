@@ -359,6 +359,9 @@
 @media (max-width: 435px) {
   .ExtShopOps-filters > label:has(input[type=date]) { grid-column: span 2; }
 }
+@media (max-width: 350px) {
+  .ExtShopOps-filters > :not(.Button) { grid-column: span 2; }
+}
 .ExtShopOps .ExtOps-list .ExtOps-item > a { flex: 1 1 180px; min-width: 0; }
 .ExtShopOps .ExtOps-list .ExtOps-item strong { white-space: nowrap; }
 .ExtShopOps .ExtOps-actions { margin-top: 12px; }

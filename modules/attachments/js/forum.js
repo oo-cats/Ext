@@ -149,6 +149,10 @@
       destination(item) {
         const { scope, subjectId, number, discussionId } = item;
         const username = app.session.user?.slug();
+        if (scope === 'wiki.proposal') return ['修订提案', (item.title || '新建条目') + ' · #' + subjectId,
+          app.route('ext.wiki.proposal', { id: subjectId })];
+        if (scope === 'wiki.revision') return ['历史版本', item.title + ' · #' + subjectId,
+          app.route('ext.wiki.history', { entry: discussionId, revision: subjectId })];
         if (discussionId) {
           return [scope === 'wiki.image' ? 'Wiki 主图' : '帖子', item.title + ' · #' + number,
             app.route('discussion.near', { id: discussionId, near: number })];

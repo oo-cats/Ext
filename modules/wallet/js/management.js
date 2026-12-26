@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const ops = window.extOperations;
-  const { path, api, btn, line, choices, dates, link, time, fail, list, rows } = ops;
+  const { path, api, btn, line, choices, dateRange, link, time, fail, list, rows } = ops;
   const { formatAmount, minorAmount, notifySuccess } = window.ExtCommunity;
   const base = '/admin/wallet';
   const names = {
@@ -191,7 +191,7 @@
           }),
           this.mode === 'member' ? ops.memberField('会员', this.lookup, id => {
             this.lookup = id; this.matches = this.pending = null;
-          }, { placeholder: '用户名或会员编号', required: true, onSelect: user => this.goto(user) })
+          }, { placeholder: '用户名或编号', required: true, onSelect: user => this.goto(user) })
             : m('input.FormControl', { value: this.lookup, 'aria-label': '交易号', placeholder: '交易号', inputmode: 'numeric',
               oninput: e => { this.lookup = e.target.value; this.matches = this.pending = null; } }),
           m('button.Button.Button--primary', { disabled: !this.lookup.trim() || this.loading }, '查询'),
@@ -211,8 +211,8 @@
             m('.ExtOps-panel', [
               m('.ExtOps-row', [m('h3', '交易流水'), choices('来源', this.filters.sourceKind || '', { '': '全部来源', ...names },
                 v => { this.filters.sourceKind = v; this.filter(); }),
-                dates(this.filters, 'from', '从'), dates(this.filters, 'until', '至'), btn('筛选', () => this.filter()),
-                btn('清除', () => { this.filters = {}; this.filter(); })]),
+                dateRange(this.filters),
+                m('.ExtOps-actions', [btn('筛选', () => this.filter()), btn('清除', () => { this.filters = {}; this.filter(); })])]),
               rows(this.page, t => m('button.ExtOps-item[type=button]', { key: t.id, onclick: () => this.open(t.id) }, [
                 m('span', [m('strong', names[t.source?.kind] || '余额变动'), ' #' + t.id, m('small', time(t.postedAt))]),
                 t.reversedBy && m('small', '已冲正'), amount(t.movements[0].amount, c),
